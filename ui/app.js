@@ -93,6 +93,7 @@ function openDialog(title, fields, label, submit, danger = false) {
     h("div", { className: "actions" },
       h("button", { type: "button", onclick: () => $("dialog").close() }, "Cancel"), ok));
   $("dialog").replaceChildren(form);
+  $("dialog").ariaLabel = title;
   $("dialog").showModal();
 }
 
@@ -819,10 +820,12 @@ function accountPage() {
     toast(problems.length ? `Not synced:\n${problems.join("\n")}` : `${choices.length} synced`);
   };
   return h("div", { className: "page" },
-    bar(`Connected as ${account.login}`, button("Check again", refresh), button("Disconnect", async () => { await invoke("account_disconnect"); await refresh(); }, "danger")),
+    h("div", { className: "bar sticky" }, h("span", { className: "muted" }, `Connected as ${account.login}`), h("div", { className: "group" },
+      button("Disconnect", async () => { await invoke("account_disconnect"); await refresh(); }, "danger"), button("Check again", refresh),
+      picks.length ? button("Sync", sync, "primary") : null)),
     account.error ? h("p", { className: "error" }, account.error) : null,
     account.list && !account.list.length ? h("p", { className: "ok" }, "✓ This computer and your account are the same") : null,
-    groups, picks.length ? h("div", { className: "actions page" }, button("Sync", sync, "primary")) : null,
+    groups,
     account.skipped?.length ? [h3("Not synced"), rows(account.skipped.map(([key, why]) => row(key, why)))] : null);
 }
 
@@ -929,14 +932,22 @@ function projectPage() {
     h("section", { role: "tabpanel", "aria-label": tab }, TABS[tab]()));
 }
 
+const scrolls = {};
+let drawn = "home";
+const KEEP = "nav button, [role=tab], .toggle";
+
 function render() {
   const open = current ? "home" : page; // a project belongs to the list
+  const focused = document.activeElement?.matches(KEEP) && document.activeElement.textContent;
   $("pages").replaceChildren(...Object.entries(PAGES).map(([key, [label]]) => h("button", {
     "aria-current": String(key === open), onclick: act(() => go(key)),
   }, key === "account" && waiting ? `${label} (${waiting})` : label)));
-  const top = $("main").scrollTop;
+  scrolls[drawn] = $("main").scrollTop;
   $("main").replaceChildren(current ? projectPage() : PAGES[page][1]());
-  $("main").scrollTop = top;
+  $("main").scrollTop = scrolls[page] ?? 0;
+  drawn = page;
+  // drawing again must not throw keyboard users out of the menu or the tabs
+  if (focused) [...document.querySelectorAll(KEEP)].find((el) => el.textContent === focused)?.focus({ preventScroll: true });
 }
 
 $("clone").onclick = act(cloneDialog);

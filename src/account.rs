@@ -153,7 +153,7 @@ pub fn connect() -> Res<String> {
         return Err("Invalid answer".into());
     }
     *WAITING.lock().map_err(err)? = Some(secret.into());
-    let url = format!("{}/?connect={code}", server()?);
+    let url = format!("{}/account?connect={code}", server()?);
     let (program, args): (&str, &[&str]) = if cfg!(target_os = "macos") {
         ("open", &[&url])
     } else if cfg!(windows) {
