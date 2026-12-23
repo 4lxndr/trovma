@@ -44,7 +44,7 @@ function loader(text) {
   const el = h("div", { className: "loader", role: "status" });
   el.innerHTML = `<svg viewBox="0 0 240 90" aria-hidden="true">
     <defs><linearGradient id="flow" gradientUnits="userSpaceOnUse" x1="0" x2="240">
-      <stop offset="0" stop-color="#6d5ce8"/><stop offset=".5" stop-color="#d65cd0"/><stop offset="1" stop-color="#2fb8d6"/>
+      <stop offset="0" stop-color="#1d7a80"/><stop offset=".5" stop-color="#e08a4f"/><stop offset="1" stop-color="#8fb8b5"/>
     </linearGradient></defs>
     ${["M12 60H228", "M50 60C75 60 70 20 98 20H142C170 20 165 60 190 60"].map((d) =>
       `<path class="rail" d="${d}"/><path class="draw" pathLength="1" d="${d}"/><path class="spark" pathLength="1" d="${d}"/>`).join("")}

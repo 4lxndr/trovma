@@ -1,4 +1,9 @@
-# Trovma
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="ui/logo-dark.svg">
+    <img src="ui/logo-light.svg" alt="Trovma" height="72">
+  </picture>
+</h1>
 
 Open a repo, and Git access, AI tools and credentials are right.
 
