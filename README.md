@@ -11,11 +11,16 @@ One program for both: `trovma` opens the window, `trovma help` shows the command
 | Rules, permissions, hooks | `CLAUDE.md`, `AGENTS.md`, `.claude/settings.json` | yes |
 | Credentials | your keychain | no |
 | SSH key, name, email | local Git configuration | no |
-| Git profiles, library, templates | `~/Library/Application Support/trovma/` | no |
+| Choice of MCP profile and connections | local Git configuration | no |
+| Git profiles, MCP connections, library, templates | `~/Library/Application Support/trovma/` | no |
 
 The AI tools only get the credentials when started through Trovma (`trovma claude`, `codex`, `cursor`).
 
 “Add folder” and `trovma add <folder>` find every repo below a folder.
 Hidden folders, `node_modules`, `vendor`, `target`, `Library`, submodules and worktrees are skipped.
+
+An MCP connection is a server with a specific account, for example `stripe-clients`. MCP profiles bundle them.
+`trovma claude` passes the project's choice at launch. Connections with the same name and configuration
+share the sign-in in Claude Code, different names separate the accounts.
 
 Trovma only runs commands from a repo when you test an MCP server or start an AI tool.

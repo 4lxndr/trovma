@@ -1,5 +1,5 @@
 use crate::project::{self, Res, err, sh_quote};
-use crate::{check, git, library, secrets, sync};
+use crate::{check, connections, git, library, secrets, sync};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -21,7 +21,8 @@ pub fn run() -> Res<()> {
             overview, places, ssh_keys, pick_folder, clone, find, add, forget, create, load, set_ssh_key, set_profile,
             save_profile, delete_profile, network, commit_ai, save_skill, delete_skill, save_server, delete_server,
             copy_item, save_template, delete_template, save_file, share_rules, set_secret, delete_secret, write_env,
-            sync_tool, test_server, start_tool
+            sync_tool, test_server, start_tool, existing_servers, save_mcp_profile, delete_mcp_profile, choose_mcp,
+            login_connection
         ])
         .run(tauri::generate_context!())
         .map_err(err)
@@ -48,14 +49,34 @@ struct Overview {
     projects: Vec<(PathBuf, Res<git::State>)>,
     profiles: Vec<git::Profile>,
     templates: Vec<String>,
+    mcp: Connections,
+}
+
+#[derive(Serialize)]
+struct Connections {
+    path: PathBuf,
+    servers: Vec<project::Server>,
+    /// Names of servers that log in through Claude Code.
+    logins: Vec<String>,
+    credentials: Vec<secrets::Credential>,
+    profiles: Vec<connections::Profile>,
 }
 
 #[tauri::command(async)]
 fn overview() -> Res<Overview> {
+    let path = connections::root()?;
+    let servers = project::servers(&path)?;
     Ok(Overview {
         projects: git::states(project::projects()?),
         profiles: git::profiles()?,
         templates: library::templates()?,
+        mcp: Connections {
+            logins: servers.iter().filter(|s| connections::uses_login(&s.config)).map(|s| s.name.clone()).collect(),
+            servers,
+            credentials: secrets::list(&path)?,
+            profiles: connections::profiles()?,
+            path,
+        },
     })
 }
 
@@ -92,6 +113,7 @@ struct Project {
     skills: Res<Vec<project::Skill>>,
     servers: Res<Vec<project::Server>>,
     credentials: Res<Vec<secrets::Credential>>,
+    mcp: Res<connections::Choice>,
     tools: Vec<sync::Tool>,
     findings: Vec<check::Finding>,
     files: BTreeMap<&'static str, Res<Option<String>>>,
@@ -106,6 +128,7 @@ fn load(path: PathBuf) -> Project {
         skills: project::skills(&path),
         servers: project::servers(&path),
         credentials: secrets::list(&path),
+        mcp: connections::choice(&path),
         tools: sync::status(&path),
         findings: check::scan(&path),
         files: project::EDITABLE.map(|f| (f, project::read_file(&path, f))).into(),
@@ -200,11 +223,17 @@ fn delete_skill(path: PathBuf, name: String) -> Res<()> {
 
 #[tauri::command(async)]
 fn save_server(path: PathBuf, name: String, config: Value, create: bool) -> Res<()> {
+    if path == connections::root()? {
+        return connections::save(&path, &name, config, create);
+    }
     project::save_server(&path, &name, config, create)
 }
 
 #[tauri::command(async)]
 fn delete_server(path: PathBuf, name: String) -> Res<()> {
+    if path == connections::root()? {
+        return connections::delete(&path, &name);
+    }
     project::delete_server(&path, &name)?;
     sync::remove_server(&path, &name)
 }
@@ -259,21 +288,58 @@ fn sync_tool(path: PathBuf, tool: String) -> Res<Vec<String>> {
 
 #[tauri::command(async)]
 fn test_server(path: PathBuf, name: String) -> Res<String> {
+    if path == connections::root()? {
+        let server = project::servers(&path)?.into_iter().find(|s| s.name == name);
+        if server.is_some_and(|s| connections::uses_login(&s.config)) {
+            return connections::test_login(&name);
+        }
+    }
     check::test_server(&path, &name)
 }
 
-/// Terminal runs `trovma <tool>`, so the script holds no secret.
-// shortcut: macOS only, add the terminal launch for Linux and Windows with their ports
+#[tauri::command(async)]
+fn existing_servers() -> Res<Vec<(String, String, Value)>> {
+    connections::existing()
+}
+
+#[tauri::command(async)]
+fn save_mcp_profile(profile: connections::Profile) -> Res<()> {
+    connections::save_profile(profile)
+}
+
+#[tauri::command(async)]
+fn delete_mcp_profile(name: String) -> Res<()> {
+    connections::delete_profile(&name)
+}
+
+#[tauri::command(async)]
+fn choose_mcp(path: PathBuf, profile: String, extra: Vec<String>) -> Res<()> {
+    connections::choose(&path, &profile, &extra)
+}
+
+/// The login needs a terminal, and opens the browser from there.
+#[tauri::command(async)]
+fn login_connection(name: String) -> Res<()> {
+    project::check_name(&name)?;
+    in_terminal(&connections::root()?, &["mcp", "login", &name])
+}
+
 #[tauri::command(async)]
 fn start_tool(path: PathBuf, tool: String) -> Res<()> {
     if !crate::TOOLS.iter().any(|t| t.0 == tool) {
         return Err(format!("Unknown tool: {tool}"));
     }
+    in_terminal(&path, &[&tool])
+}
+
+/// Terminal runs `trovma <args>`, so the script holds no secret.
+// shortcut: macOS only, add the terminal launch for Linux and Windows with their ports
+fn in_terminal(path: &Path, args: &[&str]) -> Res<()> {
     let exe = env::current_exe().map_err(err)?;
     let script = env::temp_dir().join(format!("trovma-{}.command", uuid::Uuid::new_v4()));
     let quote = |p: &Path| sh_quote(&p.display().to_string());
     // a login shell, so the tools from the user's PATH are found
-    let run = format!("cd {} && exec {} {tool}", quote(&path), quote(&exe));
+    let run = format!("cd {} && exec {} {}", quote(path), quote(&exe), args.join(" "));
     let text = format!("#!/bin/sh\nrm -- \"$0\"\nexec \"${{SHELL:-/bin/sh}}\" -ilc {}\n", sh_quote(&run));
     fs::write(&script, text).map_err(err)?;
     #[cfg(unix)]
@@ -308,6 +374,7 @@ mod tests {
             ("/files/AGENTS.md", json!({"Ok": "x"})),
             ("/files/CLAUDE.md", json!({"Ok": null})),
             ("/ssh_key", json!(null)),
+            ("/mcp/Ok/active", json!([])),
         ] {
             assert_eq!(v.pointer(path), Some(&want), "{path}");
         }

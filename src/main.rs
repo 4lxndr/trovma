@@ -1,4 +1,5 @@
 mod check;
+mod connections;
 mod git;
 mod gui;
 mod library;
@@ -22,6 +23,9 @@ const HELP: &str = "Trovma: set up Git, AI tools and credentials per project
   trovma status [path]                          What is set up, what is missing?
   trovma scan [path]                            What could this repo run?
   trovma secret set <NAME>                      Save a credential for this repo
+  trovma mcp                                    Show MCP profiles and connections
+  trovma mcp use <profile>                       Choose the MCP profile for this repo, - for none
+  trovma mcp login <connection>                 Sign in to a connection
   trovma env                                    Fill .env from the keychain
   trovma sync <codex|cursor>                    Write the setup for another AI tool
   trovma commit [message]                        Commit only the AI setup
@@ -44,6 +48,12 @@ fn main() {
         ["list"] => cli_list(),
         ["scan"] => cli_scan("."),
         ["scan", path] => cli_scan(path),
+        ["mcp"] => cli_mcp(),
+        ["mcp", "use", profile] => here().and_then(|r| {
+            let extra = connections::choice(&r).map(|c| c.extra).unwrap_or_default();
+            connections::choose(&r, if profile == "-" { "" } else { profile }, &extra)
+        }),
+        ["mcp", "login", name] => connections::login(name),
         ["env"] => here().and_then(|r| secrets::write_env(&r)).map(|n| println!("{n} values written to .env")),
         ["sync", tool] => here().and_then(|r| sync::apply(&r, tool)).map(|notes| notes.iter().for_each(|n| println!("! {n}"))),
         ["commit"] => here().and_then(|r| git::commit_ai(&r, "Update AI setup")),
@@ -112,6 +122,20 @@ fn cli_list() -> Res<()> {
             Ok(s) => println!("{}\n  {}  changed {}   ↑{} ↓{}  {}", root.display(), s.branch, s.changed, s.ahead, s.behind, s.email),
             Err(e) => println!("{}\n  {e}", root.display()),
         }
+    }
+    Ok(())
+}
+
+fn cli_mcp() -> Res<()> {
+    for p in connections::profiles()? {
+        println!("Profile     {}: {}{}", p.name, p.connections.join(", "), if p.only { "  (only these)" } else { "" });
+    }
+    for s in project::servers(&connections::root()?)? {
+        println!("Connection  {}", s.name);
+    }
+    if let Ok(root) = here() {
+        let choice = connections::choice(&root)?;
+        println!("Active here {}", if choice.active.is_empty() { "none".into() } else { choice.active.join(", ") });
     }
     Ok(())
 }
@@ -189,6 +213,9 @@ fn print_status(root: &Path) -> Res<()> {
         let state = match t.state { "ok" => "✓ up to date", "stale" => "✗ outdated", _ => "✗ error" };
         println!("  Tool     {}  {state}", t.label);
     }
+    for name in connections::choice(root)?.active {
+        println!("  Conn.    {name}");
+    }
     for c in secrets::list(root)? {
         let state = match (c.source, c.required) {
             ("keychain", _) => "✓ keychain",
@@ -203,6 +230,8 @@ fn print_status(root: &Path) -> Res<()> {
 
 fn cli_tool(tool: &str, args: &[&str]) -> Res<()> {
     let root = here()?;
+    // shortcut: only Claude Code takes connections at launch, Codex would need them as `-c` options
+    let launch = if tool == "claude" { connections::launch(&root)? } else { Default::default() };
     let missing: Vec<_> = secrets::list(&root)?
         .into_iter()
         .filter(|c| c.required && !c.dotenv && c.source == "missing")
@@ -211,10 +240,15 @@ fn cli_tool(tool: &str, args: &[&str]) -> Res<()> {
     if !missing.is_empty() {
         eprintln!("Missing: {}  (trovma secret set <NAME>)", missing.join(", "));
     }
+    if !launch.missing.is_empty() {
+        eprintln!("Your connections need: {}  (add it in the window under “MCP profiles”)", launch.missing.join(", "));
+    }
     let program = TOOLS.iter().find(|t| t.0 == tool).unwrap().1;
     let status = Command::new(program)
+        .args(launch.args)
         .args(args)
         .envs(secrets::values(&root)?)
+        .envs(launch.env)
         .status()
         .map_err(|e| format!("{program} does not start: {e}"))?;
     exit(status.code().unwrap_or(1))

@@ -20,9 +20,9 @@ function label(path) {
 }
 
 let loaded = "home"; // the page `current` and `places` belong to
-let page = "home"; // "home", "library", "profiles" or a project path
+let page = "home"; // a key of PAGES or a project path
 let tab = "Overview";
-let overview = { projects: [], profiles: [], templates: [] };
+let overview = { projects: [], profiles: [], templates: [], mcp: { servers: [], logins: [], credentials: [], profiles: [] } };
 let current = null; // result of `load`
 let places = null;
 const tests = {}; // `${path}\n${server}` → { ok, text }
@@ -35,7 +35,7 @@ function h(tag, props = {}, ...children) {
     if (key.startsWith("on") || key in el) el[key] = value;
     else el.setAttribute(key, value);
   }
-  el.append(...children.flat().filter((c) => c != null));
+  el.append(...children.flat(Infinity).filter((c) => c != null));
   return el;
 }
 
@@ -134,7 +134,7 @@ async function refresh(quiet = false) {
   const data = await Promise.all([
     invoke("overview"),
     wanted === "library" ? invoke("places") : null,
-    ["home", "library", "profiles"].includes(wanted) ? null : invoke("load", { path: wanted }),
+    wanted in PAGES ? null : invoke("load", { path: wanted }),
   ]);
   if (wanted !== page) return; // the user moved on meanwhile
   const next = JSON.stringify([wanted, data]);
@@ -268,20 +268,31 @@ function skillDialog(path, skill) {
 
 const SERVER_TEMPLATES = {
   "Local program": { command: "npx", args: ["-y", "package-name"], env: { API_TOKEN: "${API_TOKEN}" } },
-  "HTTP": { type: "http", url: "https://example.com/mcp", headers: { Authorization: "Bearer ${API_TOKEN}" } },
+  "HTTP with token": { type: "http", url: "https://example.com/mcp", headers: { Authorization: "Bearer ${API_TOKEN}" } },
+  "HTTP with browser sign-in": { type: "http", url: "https://mcp.stripe.com" },
 };
 
-function serverDialog(path, server) {
+// `existing` are servers from Claude Code: [name, project, config]
+function serverDialog(path, server, existing = []) {
+  const personal = path === overview.mcp.path;
   const text = (config) => JSON.stringify(config, null, 2);
   const name = input({ value: server?.name ?? "", readOnly: !!server });
   const config = h("textarea", { spellcheck: false, value: text(server?.config ?? SERVER_TEMPLATES["Local program"]) });
-  const kind = select(Object.keys(SERVER_TEMPLATES).map((k) => [k, k]));
-  kind.onchange = () => (config.value = text(SERVER_TEMPLATES[kind.value]));
-  openDialog(server ? `MCP server ${server.name}` : "New MCP server", [
-    field("Name", name),
+  const kind = select([...Object.keys(SERVER_TEMPLATES).map((k) => [k, k]),
+    ...existing.map(([n, place], i) => [String(i), `From Claude Code: ${n} (${place ? base(place) : "global"})`])]);
+  kind.onchange = () => {
+    const [found, , foundConfig] = existing[kind.value] ?? [];
+    if (found) name.value = found;
+    config.value = text(foundConfig ?? SERVER_TEMPLATES[kind.value]);
+  };
+  const title = personal ? "Connection" : "MCP server";
+  openDialog(server ? `${title} ${server.name}` : personal ? "New connection" : "New MCP server", [
     server ? null : field("Template", kind),
+    field("Name", name),
     field("Configuration", config),
-    h("p", { className: "muted" }, "This file ends up in the repo. Write tokens as placeholders, for example ${API_TOKEN}."),
+    h("p", { className: "muted" }, personal
+      ? "The name separates the accounts, for example stripe-personal and stripe-clients. If you import a connection unchanged, your sign-in stays valid. With a new name you sign in once more. Write tokens as placeholders such as ${STRIPE_CLIENTS_KEY}."
+      : "This file ends up in the repo. Write tokens as placeholders, for example ${API_TOKEN}."),
   ].filter(Boolean), "Save", async () => {
     let parsed;
     try { parsed = JSON.parse(config.value); } catch (e) { throw `Not valid JSON: ${e.message}`; }
@@ -311,12 +322,12 @@ async function toLibrary(kind, from, name) {
   if (page === "library") await refresh();
 }
 
-function secretDialog(name) {
+function secretDialog(name, path = page) {
   const value = input({ type: "password" });
   openDialog(name, [
     field("Value", value),
     h("p", { className: "muted" }, "Stored only in your keychain, not in the repo."),
-  ], "Save", async () => { await invoke("set_secret", { path: page, name, value: value.value }); await refresh(); });
+  ], "Save", async () => { await invoke("set_secret", { path, name, value: value.value }); await refresh(); });
 }
 
 const FILE_START = {
@@ -333,7 +344,7 @@ function fileDialog(name, content) {
   });
 }
 
-function testDialog(server) {
+function testDialog(server, path = page) {
   const target = server.config.url ?? [server.config.command, ...(server.config.args ?? [])].join(" ");
   openDialog(`Test ${server.name}`, [
     h("p", {}, server.config.url
@@ -342,11 +353,119 @@ function testDialog(server) {
     h("p", { className: "mono" }, target),
     h("p", { className: "muted" }, "Only do this with repos you trust."),
   ], "Test", async () => {
-    const key = `${page}\n${server.name}`;
-    try { tests[key] = { ok: true, text: await invoke("test_server", { path: page, name: server.name }) }; }
+    const key = `${path}\n${server.name}`;
+    try { tests[key] = { ok: true, text: await invoke("test_server", { path, name: server.name }) }; }
     catch (e) { tests[key] = { ok: false, text: message(e) }; }
     render();
   });
+}
+
+// ---------- MCP connections and profiles ----------
+
+const personalServer = (name) => overview.mcp.servers.find((s) => s.name === name);
+const personalSecrets = (server) =>
+  overview.mcp.credentials.filter((c) => new RegExp(`\\$\\{${c.name}[:}]`).test(JSON.stringify(server.config)));
+
+function connectionState(name) {
+  const server = personalServer(name);
+  if (!server) return state("bad", "No longer exists");
+  if (!server.program_found) return serverState(server);
+  if (personalSecrets(server).some((c) => c.required && c.source === "missing")) return state("bad", "Token missing");
+  const result = tests[`${overview.mcp.path}\n${name}`];
+  if (result) return state(result.ok ? "ok" : "bad", result.ok ? "✓ Connected" : "Connection fails");
+  return state("muted", overview.mcp.logins.includes(name) ? "Browser sign-in" : "✓ Set up");
+}
+
+async function connectionDialog() {
+  serverDialog(overview.mcp.path, null, await invoke("existing_servers"));
+}
+
+async function testConnection(server) {
+  if (!overview.mcp.logins.includes(server.name)) return testDialog(server, overview.mcp.path);
+  const key = `${overview.mcp.path}\n${server.name}`;
+  try { tests[key] = { ok: true, text: await invoke("test_server", { path: overview.mcp.path, name: server.name }) }; }
+  catch (e) { tests[key] = { ok: false, text: message(e) }; }
+  render();
+}
+
+const login = (name) => button("Sign in", async () => {
+  await invoke("login_connection", { name });
+  toast("The terminal and browser guide you through the sign-in. Make sure the right account is active there.");
+});
+
+const connectionRows = () => rows(overview.mcp.servers.map((s) => {
+  const result = tests[`${overview.mcp.path}\n${s.name}`];
+  return h("div", { className: "item" },
+    row(s.name, s.config.url ?? [s.config.command, ...(s.config.args ?? [])].join(" "), connectionState(s.name),
+      overview.mcp.logins.includes(s.name) ? login(s.name) : null,
+      personalSecrets(s).map((c) => h("button", { onclick: () => secretDialog(c.name, overview.mcp.path), title: c.name },
+        c.source === "keychain" ? "Change token" : "Add token")),
+      button("Test", () => testConnection(s)),
+      h("button", { onclick: () => serverDialog(overview.mcp.path, s) }, "Edit"),
+      h("button", {
+        className: "danger",
+        onclick: () => confirmDelete(`Delete connection ${s.name}?`, "A stored token is deleted too. A sign-in in Claude Code stays.",
+          () => invoke("delete_server", { path: overview.mcp.path, name: s.name })),
+      }, "Delete")),
+    result ? h("p", { className: `log ${result.ok ? "ok" : "bad"}` }, `${result.ok ? "✓" : "✗"} ${result.text}`) : null);
+}), "No connection yet. Create one or import one you already use in Claude Code.");
+
+const connectionBoxes = (names, chosen) => names.map((n) => h("input", { type: "checkbox", value: n, checked: chosen.includes(n) }));
+const checkList = (boxes) => h("div", { className: "checks" }, boxes.map((b) => h("label", { className: "check" }, b, h("span", {}, b.value))));
+const checkedNames = (boxes) => boxes.filter((b) => b.checked).map((b) => b.value);
+
+function mcpProfileDialog(profile) {
+  const name = input({ value: profile?.name ?? "", readOnly: !!profile, placeholder: "Client projects" });
+  const boxes = connectionBoxes(overview.mcp.servers.map((s) => s.name), profile?.connections ?? []);
+  const only = h("input", { type: "checkbox", checked: profile?.only ?? false });
+  openDialog(profile ? `MCP profile ${profile.name}` : "New MCP profile", [
+    field("Name", name),
+    h("p", {}, "Connections"),
+    boxes.length ? checkList(boxes) : h("p", { className: "muted" }, "Create a connection first."),
+    h("label", { className: "check" }, only, h("span", {}, "Load only these ",
+      state("muted", "(no MCP servers from the repo, global ones, plugins or claude.ai)"))),
+  ], "Save", async () => {
+    await invoke("save_mcp_profile", { profile: { name: name.value.trim(), connections: checkedNames(boxes), only: only.checked } });
+    await refresh();
+  });
+}
+
+const mcpProfileRows = () => rows(overview.mcp.profiles.map((p) => row(p.name,
+  `${p.connections.join(", ") || "No connections"}${p.only ? " · only these" : ""}`,
+  h("button", { onclick: () => mcpProfileDialog(p) }, "Edit"),
+  h("button", {
+    className: "danger",
+    onclick: () => confirmDelete(`Delete MCP profile ${p.name}?`, "The connections stay.", () => invoke("delete_mcp_profile", { name: p.name })),
+  }, "Delete"))), "No MCP profile yet.");
+
+const chooseMcp = async (profile, extra) => { await invoke("choose_mcp", { path: page, profile, extra }); await refresh(); };
+
+function extraDialog(choice) {
+  const fixed = overview.mcp.profiles.find((p) => p.name === choice.profile)?.connections ?? [];
+  const boxes = connectionBoxes(overview.mcp.servers.map((s) => s.name).filter((n) => !fixed.includes(n)), choice.extra);
+  openDialog("Connections for this project", [
+    fixed.length ? h("p", { className: "muted" }, `From the profile: ${fixed.join(", ")}`) : null,
+    boxes.length ? checkList(boxes) : h("p", { className: "muted" }, "No other connections. Create new ones under “MCP profiles”."),
+  ].filter(Boolean), "Apply", () => chooseMcp(choice.profile ?? "", checkedNames(boxes)));
+}
+
+function projectMcp() {
+  const profiles = overview.mcp.profiles.map((p) => [p.name, p.name]);
+  const picker = (value) => select([["", "No profile"], ...profiles], value, {
+    "aria-label": "MCP profile",
+    onchange: async (e) => {
+      try { await chooseMcp(e.target.value, current.mcp.Ok?.extra ?? []); toast("Applies from the next “Start Claude”"); }
+      catch (x) { toast(message(x)); await refresh(); }
+    },
+  });
+  if ("Err" in current.mcp) return h("div", { className: "rows" }, row("MCP profile", current.mcp.Err, picker(""),
+    button("Reset", () => chooseMcp("", []))));
+  const choice = current.mcp.Ok;
+  return h("div", { className: "rows" },
+    row("MCP profile", choice.only ? "Other MCP servers are not loaded, not even those from the repo" : "Bundles connections, for example for client projects",
+      profiles.length ? picker(choice.profile ?? "") : button("Set up", () => go("mcp"))),
+    choice.active.map((n) => row(n, choice.extra.includes(n) ? "Only for this project" : `From profile ${choice.profile}`, connectionState(n))),
+    row("Other connections", "Only for this project", h("button", { onclick: () => extraDialog(choice) }, "Select")));
 }
 
 // ---------- project tabs ----------
@@ -500,6 +619,10 @@ const TABS = {
       button("New skill", () => skillDialog(page), "primary")),
     view(current.skills, (s) => skillRows(page, s, "No skills in this repo yet."))),
   "MCP servers": () => h("div", {},
+    h3("Your connections"),
+    h("p", { className: "muted" }, "Only on your side, not in the repo. They apply when you start Claude through Trovma, not yet for Codex and Cursor."),
+    projectMcp(),
+    h3("In the repo, for the whole team"),
     bar("Stored in .mcp.json", button("From library", () => importDialog("server")),
       button("New server", () => serverDialog(page), "primary")),
     view(current.servers, (s) => serverRows(page, s, "No MCP servers in this repo yet."))),
@@ -575,6 +698,14 @@ const PAGES = {
       skillRows(places.home, places.global_skills, "No skills in ~/.claude/skills.", false),
       h3(`Claude plugins (${places.plugins.length})`),
       rows(places.plugins.map(([name, on]) => row(name, null, state(on ? "ok" : "muted", on ? "✓ Active" : "Off"))), "No plugins."))) ],
+  mcp: ["MCP profiles", () => h("div", {},
+    h("header", {}, h("h2", {}, "MCP profiles")),
+    h("div", { className: "page" },
+      bar("A connection is an MCP server with a specific account", button("New connection", connectionDialog, "primary")),
+      connectionRows(),
+      h3("Profiles"),
+      bar("A profile decides which connections a project uses", h("button", { onclick: () => mcpProfileDialog() }, "New profile")),
+      mcpProfileRows()))],
   profiles: ["Git profiles", () => h("div", {},
     h("header", {}, h("h2", {}, "Git profiles"), button("New profile", () => profileDialog(), "primary")),
     h("div", { className: "page" },

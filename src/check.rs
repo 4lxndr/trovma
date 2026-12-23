@@ -16,7 +16,9 @@ use std::{env, thread};
 pub fn test_server(root: &Path, name: &str) -> Res<String> {
     let server = project::servers(root)?.into_iter().find(|s| s.name == name);
     let config = server.ok_or_else(|| format!("MCP server “{name}” does not exist"))?.config;
-    let secrets = secrets::values(root)?;
+    let mut vars = Default::default();
+    project::collect(&config, &mut vars);
+    let secrets = secrets::read(root, vars.into_keys())?;
     let mut missing = vec![];
     let config = map_strings(&config, &mut |s| {
         expand(s, |var, default| {

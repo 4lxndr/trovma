@@ -339,7 +339,7 @@ pub fn on_path(root: &Path, program: &str) -> bool {
     env::var_os("PATH").is_some_and(|p| env::split_paths(&p).any(|d| d.join(program).is_file()))
 }
 
-fn plaintext(config: &Value) -> Vec<String> {
+pub fn plaintext(config: &Value) -> Vec<String> {
     ["env", "headers"]
         .iter()
         .filter_map(|section| config[*section].as_object())
@@ -360,7 +360,7 @@ pub fn variables(root: &Path) -> Res<BTreeMap<String, bool>> {
     Ok(vars)
 }
 
-fn collect(value: &Value, vars: &mut BTreeMap<String, bool>) {
+pub fn collect(value: &Value, vars: &mut BTreeMap<String, bool>) {
     match value {
         Value::Object(o) => o.values().for_each(|v| collect(v, vars)),
         Value::Array(a) => a.iter().for_each(|v| collect(v, vars)),

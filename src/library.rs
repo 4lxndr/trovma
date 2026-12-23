@@ -5,7 +5,7 @@ use crate::{git, sync};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-fn folder(name: &str) -> Res<PathBuf> {
+pub fn folder(name: &str) -> Res<PathBuf> {
     let dir = project::config_dir()?.join(name);
     fs::create_dir_all(&dir).map_err(err)?;
     Ok(dir)

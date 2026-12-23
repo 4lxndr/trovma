@@ -79,7 +79,7 @@ pub fn values(root: &Path) -> Res<Vec<(String, String)>> {
     read(root, project::variables(root)?.into_keys())
 }
 
-fn read(root: &Path, names: impl Iterator<Item = String>) -> Res<Vec<(String, String)>> {
+pub fn read(root: &Path, names: impl Iterator<Item = String>) -> Res<Vec<(String, String)>> {
     let Some(id) = project::id(root) else { return Ok(vec![]) };
     let mut out = vec![];
     for name in names {
