@@ -45,7 +45,7 @@ The setup lives in the repo, secrets stay in the keychain. The window and the co
 
 ## Install
 
-Ready-made packages are on the [releases page](https://github.com/4lxndr/Trovma/releases).
+Ready-made packages are on the [releases page](https://github.com/4lxndr/trovma/releases).
 
 | System | File |
 |---|---|
