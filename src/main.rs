@@ -1,5 +1,8 @@
+mod git;
+mod library;
 mod project;
 mod secrets;
+mod sync;
 
 use project::Res;
 use serde::Serialize;

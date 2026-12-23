@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -7,7 +7,7 @@ use std::{env, fs};
 
 pub type Res<T> = Result<T, String>;
 
-fn err(e: impl std::fmt::Display) -> String {
+pub fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
@@ -30,7 +30,9 @@ pub struct Server {
 
 // ---------- git ----------
 
-fn git(root: &Path, args: &[&str]) -> Res<String> {
+pub const PROTOCOLS: &str = "ssh:https:file";
+
+pub fn git(root: &Path, args: &[&str]) -> Res<String> {
     let out = Command::new("git").arg("-C").arg(root).args(args).output().map_err(err)?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
@@ -56,15 +58,19 @@ fn ssh_command(key: &str) -> Res<String> {
     Ok(format!("ssh -i {} -o IdentitiesOnly=yes", sh_quote(key)))
 }
 
-/// `interactive`: ssh may ask on the terminal for a passphrase or an unknown host.
+/// `interactive`: ssh may ask on the terminal for a passphrase or an unknown host. An empty key means Git's default.
 pub fn clone(url: &str, dest: &Path, key: &str, interactive: bool) -> Res<PathBuf> {
-    let ssh = ssh_command(key)?;
     let mut cmd = Command::new("git");
-    cmd.args(["clone", "-c", &format!("core.sshCommand={ssh}"), "-c", &format!("trovma.sshkey={key}")])
-        .arg("--")
+    cmd.arg("clone");
+    let mut ssh = "ssh".to_string();
+    if !key.is_empty() {
+        ssh = ssh_command(key)?;
+        cmd.args(["-c", &format!("core.sshCommand={ssh}"), "-c", &format!("trovma.sshkey={key}")]);
+    }
+    cmd.arg("--")
         .arg(url)
         .arg(dest)
-        .env("GIT_ALLOW_PROTOCOL", "ssh:https:file");
+        .env("GIT_ALLOW_PROTOCOL", PROTOCOLS);
     if interactive {
         if !cmd.status().map_err(err)?.success() {
             return Err("git clone failed".into());
@@ -123,37 +129,53 @@ pub fn ssh_keys() -> Vec<String> {
 
 // ---------- project list ----------
 
-fn list_file() -> Res<PathBuf> {
-    Ok(dirs::config_dir().ok_or("No config folder")?.join("trovma/projects.json"))
+/// `TROVMA_HOME` replaces the config folder, for tests.
+pub fn config_dir() -> Res<PathBuf> {
+    match env::var_os("TROVMA_HOME") {
+        Some(dir) => Ok(dir.into()),
+        None => Ok(dirs::config_dir().ok_or("No config folder")?.join("trovma")),
+    }
 }
 
-fn read_list(file: &Path) -> Res<Vec<PathBuf>> {
-    match fs::read_to_string(file) {
+pub fn read_json<T: DeserializeOwned + Default>(name: &str) -> Res<T> {
+    let file = config_dir()?.join(name);
+    match fs::read_to_string(&file) {
         Ok(s) => serde_json::from_str(&s).map_err(|e| format!("{}: {e}", file.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
         Err(e) => Err(err(e)),
     }
 }
 
+pub fn write_json(name: &str, value: &impl Serialize) -> Res<()> {
+    let dir = config_dir()?;
+    fs::create_dir_all(&dir).map_err(err)?;
+    fs::write(dir.join(name), serde_json::to_string_pretty(value).map_err(err)?).map_err(err)
+}
+
 pub fn projects() -> Res<Vec<PathBuf>> {
-    Ok(read_list(&list_file()?)?.into_iter().filter(|p| p.is_dir()).collect())
+    Ok(read_json::<Vec<PathBuf>>("projects.json")?.into_iter().filter(|p| p.is_dir()).collect())
 }
 
 pub fn register(root: &Path) -> Res<()> {
-    let file = list_file()?;
-    let mut list = read_list(&file)?;
+    let mut list: Vec<PathBuf> = read_json("projects.json")?;
     if !list.iter().any(|p| p == root) {
         list.push(root.to_path_buf());
-        fs::create_dir_all(file.parent().unwrap()).map_err(err)?;
-        fs::write(&file, serde_json::to_string_pretty(&list).map_err(err)?).map_err(err)?;
+        write_json("projects.json", &list)?;
     }
     Ok(())
+}
+
+/// Only forgets the project, the folder stays.
+pub fn unregister(root: &Path) -> Res<()> {
+    let mut list: Vec<PathBuf> = read_json("projects.json")?;
+    list.retain(|p| p != root);
+    write_json("projects.json", &list)
 }
 
 // ---------- repo files ----------
 
 /// Resolves a path in the repo and rejects symlinks that lead out of it.
-fn inside(root: &Path, rel: &str) -> Res<PathBuf> {
+pub fn inside(root: &Path, rel: &str) -> Res<PathBuf> {
     let root = root.canonicalize().map_err(err)?;
     let path = root.join(rel);
     let mut probe = path.as_path();
@@ -166,7 +188,7 @@ fn inside(root: &Path, rel: &str) -> Res<PathBuf> {
     }
 }
 
-fn check_name(name: &str) -> Res<()> {
+pub fn check_name(name: &str) -> Res<()> {
     let ok = !name.is_empty()
         && !name.starts_with('.')
         && name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
@@ -275,14 +297,13 @@ pub fn servers(root: &Path) -> Res<Vec<Server>> {
         .collect())
 }
 
-fn on_path(root: &Path, program: &str) -> bool {
+pub fn on_path(root: &Path, program: &str) -> bool {
     if program.contains("${") {
         return true; // only known at launch
     }
     if program.contains('/') {
         return root.join(program).is_file();
     }
-    // shortcut: an app opened from Finder gets a short PATH, read the login shell's PATH once there is a bundle
     env::var_os("PATH").is_some_and(|p| env::split_paths(&p).any(|d| d.join(program).is_file()))
 }
 
@@ -312,16 +333,75 @@ fn collect(value: &Value, vars: &mut BTreeMap<String, bool>) {
         Value::Object(o) => o.values().for_each(|v| collect(v, vars)),
         Value::Array(a) => a.iter().for_each(|v| collect(v, vars)),
         Value::String(s) => {
-            for part in s.split("${").skip(1) {
-                let Some((body, _)) = part.split_once('}') else { continue };
-                let (name, required) = body.split_once(":-").map_or((body, true), |(n, _)| (n, false));
-                if check_var(name).is_ok() {
-                    *vars.entry(name.into()).or_insert(false) |= required;
-                }
-            }
+            expand(s, |name, default| {
+                *vars.entry(name.into()).or_insert(false) |= default.is_none();
+                None
+            });
         }
         _ => {}
     }
+}
+
+/// Calls `f(name, default)` for each `${NAME}` or `${NAME:-default}`; `None` keeps the placeholder.
+pub fn expand(s: &str, mut f: impl FnMut(&str, Option<&str>) -> Option<String>) -> String {
+    let (mut out, mut rest) = (String::new(), s);
+    while let Some(start) = rest.find("${") {
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let Some(end) = rest.find('}') else { break };
+        let (raw, tail) = rest.split_at(end + 1);
+        let body = &raw[2..end];
+        let (name, default) = body.split_once(":-").map_or((body, None), |(n, d)| (n, Some(d)));
+        let new = if check_var(name).is_ok() { f(name, default) } else { None };
+        out.push_str(new.as_deref().unwrap_or(raw));
+        rest = tail;
+    }
+    out + rest
+}
+
+/// Rebuilds a JSON value with every string passed through `f`.
+pub fn map_strings(value: &Value, f: &mut dyn FnMut(&str) -> String) -> Value {
+    match value {
+        Value::Object(o) => Value::Object(o.iter().map(|(k, v)| (k.clone(), map_strings(v, f))).collect()),
+        Value::Array(a) => Value::Array(a.iter().map(|v| map_strings(v, f)).collect()),
+        Value::String(s) => Value::String(f(s)),
+        other => other.clone(),
+    }
+}
+
+// ---------- rules and settings ----------
+
+pub const EDITABLE: [&str; 3] = ["CLAUDE.md", "AGENTS.md", ".claude/settings.json"];
+
+/// `None` if the file does not exist.
+pub fn read_file(root: &Path, name: &str) -> Res<Option<String>> {
+    match fs::read_to_string(inside(root, name)?) {
+        Ok(s) => Ok(Some(s)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{name}: {e}")),
+    }
+}
+
+pub fn save_file(root: &Path, name: &str, content: &str) -> Res<()> {
+    if !EDITABLE.contains(&name) {
+        return Err(format!("{name} cannot be edited here"));
+    }
+    if name.ends_with(".json") {
+        serde_json::from_str::<Map<String, Value>>(content).map_err(|e| format!("Not a valid JSON object: {e}"))?;
+    }
+    let file = inside(root, name)?;
+    fs::create_dir_all(file.parent().unwrap()).map_err(err)?;
+    fs::write(file, content).map_err(err)
+}
+
+/// Moves the rules to AGENTS.md, which Codex and Cursor read, and imports them in CLAUDE.md.
+pub fn share_rules(root: &Path) -> Res<()> {
+    if read_file(root, "AGENTS.md")?.is_some() {
+        return Err("AGENTS.md already exists".into());
+    }
+    let rules = read_file(root, "CLAUDE.md")?.ok_or("CLAUDE.md does not exist yet")?;
+    save_file(root, "AGENTS.md", &rules)?;
+    save_file(root, "CLAUDE.md", "@AGENTS.md\n")
 }
 
 pub fn check_var(name: &str) -> Res<()> {
@@ -331,16 +411,16 @@ pub fn check_var(name: &str) -> Res<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
-    struct Tmp(PathBuf);
+    pub struct Tmp(pub PathBuf);
     impl Drop for Tmp {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
-    fn repo() -> Tmp {
+    pub fn repo() -> Tmp {
         let dir = env::temp_dir().join(format!("trovma-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         git(&dir, &["init", "-q"]).unwrap();
@@ -422,6 +502,24 @@ mod tests {
             assert!(save_server(&r.0, "a", json!({"command": "x"}), true).is_err());
             assert_eq!(fs::read_to_string(&file).unwrap(), broken);
         }
+    }
+
+    #[test]
+    fn rules_can_be_shared_once() {
+        let r = repo();
+        save_file(&r.0, "CLAUDE.md", "Rules").unwrap();
+        share_rules(&r.0).unwrap();
+        assert_eq!(read_file(&r.0, "AGENTS.md").unwrap().as_deref(), Some("Rules"));
+        assert_eq!(read_file(&r.0, "CLAUDE.md").unwrap().as_deref(), Some("@AGENTS.md\n"));
+        assert!(share_rules(&r.0).is_err());
+        assert!(save_file(&r.0, ".claude/settings.json", "[1]").is_err());
+        assert!(save_file(&r.0, ".git/config", "x").is_err());
+    }
+
+    #[test]
+    fn expand_keeps_what_it_cannot_read() {
+        let up = |s| expand(s, |n, d| d.map_or(Some(n.to_lowercase()), |d| Some(d.into())));
+        assert_eq!(up("a ${B} ${C:-x} ${env:D} ${E"), "a b x ${env:D} ${E");
     }
 
     #[test]
