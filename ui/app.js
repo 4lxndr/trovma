@@ -1,4 +1,11 @@
-const { invoke } = window.__TAURI__.core;
+let pending = 0;
+// Every call lights the bar at the top, except while the user is choosing a folder.
+async function invoke(command, args) {
+  if (command === "pick_folder") return window.__TAURI__.core.invoke(command, args);
+  document.body.classList.toggle("busy", ++pending > 0);
+  try { return await window.__TAURI__.core.invoke(command, args); }
+  finally { document.body.classList.toggle("busy", --pending > 0); }
+}
 const $ = (id) => document.getElementById(id);
 const base = (path) => path.split(/[\\/]/).pop();
 
@@ -12,6 +19,7 @@ function label(path) {
   return path;
 }
 
+let loaded = "home"; // the page `current` and `places` belong to
 let page = "home"; // "home", "library", "profiles" or a project path
 let tab = "Overview";
 let overview = { projects: [], profiles: [], templates: [] };
@@ -31,6 +39,22 @@ function h(tag, props = {}, ...children) {
   return el;
 }
 
+// A Git graph that draws itself. CSS shows it only after a moment, so short waits do not flicker.
+function loader(text) {
+  const el = h("div", { className: "loader", role: "status" });
+  el.innerHTML = `<svg viewBox="0 0 240 90" aria-hidden="true">
+    <defs><linearGradient id="flow" gradientUnits="userSpaceOnUse" x1="0" x2="240">
+      <stop offset="0" stop-color="#6d5ce8"/><stop offset=".5" stop-color="#d65cd0"/><stop offset="1" stop-color="#2fb8d6"/>
+    </linearGradient></defs>
+    ${["M12 60H228", "M50 60C75 60 70 20 98 20H142C170 20 165 60 190 60"].map((d) =>
+      `<path class="rail" d="${d}"/><path class="draw" pathLength="1" d="${d}"/><path class="spark" pathLength="1" d="${d}"/>`).join("")}
+    ${[[12, 60], [50, 60], [98, 20], [120, 60], [142, 20], [190, 60], [228, 60]].map(([x, y]) =>
+      `<circle cx="${x}" cy="${y}" r="6"/>`).join("")}
+  </svg>`;
+  el.append(h("p", { className: "muted" }, text));
+  return el;
+}
+
 let toastTimer;
 function toast(text) {
   $("toast").textContent = text;
@@ -43,8 +67,8 @@ const message = (e) => e.message ?? String(e);
 // Wraps a button action: disables the button while running, shows errors.
 const act = (fn) => async (event) => {
   const button = event.currentTarget;
-  button.disabled = true;
-  try { await fn(); } catch (e) { toast(message(e)); } finally { button.disabled = false; }
+  button.disabled = button.ariaBusy = true;
+  try { await fn(); } catch (e) { toast(message(e)); } finally { button.disabled = button.ariaBusy = false; }
 };
 const button = (label, fn, cls = "") => h("button", { className: cls, onclick: act(fn) }, label);
 
@@ -55,10 +79,12 @@ function openDialog(title, fields, label, submit, danger = false) {
     onsubmit: async (event) => {
       event.preventDefault();
       error.textContent = "";
-      ok.disabled = true;
+      ok.disabled = ok.ariaBusy = true;
+      const wait = loader(`${label} …`);
+      form.append(wait);
       try { await submit(); $("dialog").close(); }
       catch (e) { error.textContent = message(e); }
-      finally { ok.disabled = false; }
+      finally { ok.disabled = ok.ariaBusy = false; wait.remove(); }
     },
   }, h("h2", {}, title), fields, error,
     h("div", { className: "actions" },
@@ -117,13 +143,19 @@ async function refresh(quiet = false) {
   overview = data[0];
   places = data[1];
   current = data[2];
+  loaded = wanted;
   render();
 }
 
 async function go(target, targetTab = "Overview") {
   page = target;
   tab = targetTab;
-  await refresh();
+  $("main").append(loader(`${PAGES[target]?.[0] ?? base(target)} is loading …`));
+  try { await refresh(); }
+  catch (e) {
+    if (page === target) { page = loaded; render(); }
+    throw e;
+  }
 }
 
 // ---------- dialogs: projects ----------
@@ -164,7 +196,9 @@ function createDialog() {
 async function addFolder() {
   const path = await invoke("pick_folder");
   if (!path) return;
-  const found = await invoke("find", { path });
+  const wait = loader(`Searching for Git repos in ${base(path)} …`);
+  $("main").append(wait);
+  const found = await invoke("find", { path }).finally(() => wait.remove());
   // a repo itself, or a folder inside one
   if (!found.length || found[0].path === path) return go(await invoke("add", { path }));
   const fresh = found.filter((f) => !f.known);
@@ -582,4 +616,5 @@ $("clone").onclick = act(cloneDialog);
 $("create").onclick = act(createDialog);
 $("add").onclick = act(addFolder);
 window.addEventListener("focus", () => { if (!$("dialog").open) refresh(true).catch((e) => toast(message(e))); });
+$("main").append(loader("Trovma is checking your projects …"));
 refresh().catch((e) => { render(); toast(message(e)); });
