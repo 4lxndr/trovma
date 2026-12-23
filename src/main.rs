@@ -10,7 +10,7 @@ mod sync;
 use project::Res;
 use std::io::{IsTerminal, stdin};
 use std::path::{Path, PathBuf};
-use std::process::{Command, exit};
+use std::process::exit;
 use std::env;
 
 const HELP: &str = "Trovma: set up Git, AI tools and credentials per project
@@ -241,7 +241,7 @@ fn cli_tool(tool: &str, args: &[&str]) -> Res<()> {
         eprintln!("Your connections need: {}  (add it in the window under “MCP profiles”)", launch.missing.join(", "));
     }
     let program = TOOLS.iter().find(|t| t.0 == tool).unwrap().1;
-    let status = Command::new(program)
+    let status = project::command(program)
         .args(launch.args)
         .args(args)
         .envs(secrets::values(&root)?)

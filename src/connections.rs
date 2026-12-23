@@ -7,7 +7,6 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::{env, fs};
 
 pub const PROFILE: &str = "trovma.mcp";
@@ -122,12 +121,12 @@ fn claude_folder(name: &str) -> Res<PathBuf> {
     config.hash(&mut hash);
     let dir = library::folder(&format!("logins/{name}-{:x}", hash.finish()))?;
     // fails if it is there already; a real problem shows up in the next command
-    let _ = Command::new("claude").args(["mcp", "add-json", "--scope", "local", name, &config]).current_dir(&dir).output();
+    let _ = project::command("claude").args(["mcp", "add-json", "--scope", "local", name, &config]).current_dir(&dir).output();
     Ok(dir)
 }
 
 pub fn login(name: &str) -> Res<()> {
-    let status = Command::new("claude")
+    let status = project::command("claude")
         .args(["mcp", "login", name])
         .current_dir(claude_folder(name)?)
         .status()
@@ -141,7 +140,7 @@ pub fn uses_login(config: &Value) -> bool {
 }
 
 pub fn test_login(name: &str) -> Res<String> {
-    let out = Command::new("claude")
+    let out = project::command("claude")
         .args(["mcp", "get", name])
         .current_dir(claude_folder(name)?)
         .output()

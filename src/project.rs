@@ -33,7 +33,7 @@ pub struct Server {
 pub const PROTOCOLS: &str = "ssh:https:file";
 
 pub fn git(root: &Path, args: &[&str]) -> Res<String> {
-    let out = Command::new("git").arg("-C").arg(root).args(args).output().map_err(err)?;
+    let out = command("git").arg("-C").arg(root).args(args).output().map_err(err)?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
     } else {
@@ -60,7 +60,7 @@ fn ssh_command(key: &str) -> Res<String> {
 
 /// `interactive`: ssh may ask on the terminal for a passphrase or an unknown host. An empty key means Git's default.
 pub fn clone(url: &str, dest: &Path, key: &str, interactive: bool) -> Res<PathBuf> {
-    let mut cmd = Command::new("git");
+    let mut cmd = command("git");
     cmd.arg("clone");
     let mut ssh = "ssh".to_string();
     if !key.is_empty() {
@@ -190,7 +190,9 @@ pub fn find(dir: &Path) -> Res<Vec<Found>> {
             }
         }
     }
-    let dir = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
+    // on Windows canonical paths start with \\\\?\\, which Git does not use
+    let real = if cfg!(windows) { std::path::absolute(dir) } else { dir.canonicalize() };
+    let dir = real.map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut found = vec![];
     walk(&dir, false, &projects()?, &mut found);
     found.sort_by(|a, b| a.path.cmp(&b.path));
@@ -336,7 +338,30 @@ pub fn on_path(root: &Path, program: &str) -> bool {
     if program.contains('/') {
         return root.join(program).is_file();
     }
-    env::var_os("PATH").is_some_and(|p| env::split_paths(&p).any(|d| d.join(program).is_file()))
+    find_program(program).is_some()
+}
+
+fn find_program(name: &str) -> Option<PathBuf> {
+    // npx and others are scripts on Windows
+    let endings: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat"] } else { &[""] };
+    let path = env::var_os("PATH")?;
+    env::split_paths(&path).flat_map(|d| endings.iter().map(move |e| d.join(format!("{name}{e}")))).find(|p| p.is_file())
+}
+
+/// Use this instead of `Command::new`: on Windows it finds scripts and opens no console windows from the GUI.
+pub fn command(program: &str) -> Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut cmd = Command::new(find_program(program).unwrap_or_else(|| program.into()));
+        if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        cmd
+    }
+    #[cfg(not(windows))]
+    Command::new(program)
 }
 
 pub fn plaintext(config: &Value) -> Vec<String> {

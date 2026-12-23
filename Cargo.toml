@@ -6,12 +6,13 @@ publish = false
 
 [dependencies]
 dirs = "7.0.0"
-keyring = { version = "3", features = ["apple-native"] }
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 rpassword = "7.5.5"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
+tauri-plugin-updater = "2"
 toml_edit = "0.25.22"
 uuid = { version = "1.30.0", features = ["v4"] }
 

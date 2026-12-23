@@ -8,5 +8,15 @@
     "windows": [{ "title": "Trovma", "width": 1080, "height": 720, "minWidth": 860, "minHeight": 480 }],
     "security": { "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost" }
   },
-  "bundle": { "icon": ["icons/icon.png"] }
+  "bundle": {
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.icns", "icons/icon.ico", "icons/icon.png"],
+    "macOS": { "signingIdentity": "-" }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDEzMDRBN0Y2OUJCNUY4RDkKUldUWitMV2I5cWNFRXlzWForenhJSlNDcHhQWFJRMHA3U2hsK2ZXR0U0elV3aSt4d0tGNDJtOVEK",
+      "requireSignedVersion": true,
+      "endpoints": ["https://github.com/4lxndr/Trovma/releases/latest/download/latest.json"]
+    }
+  }
 }

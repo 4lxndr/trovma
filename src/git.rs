@@ -2,7 +2,6 @@ use crate::connections;
 use crate::project::{self, PROTOCOLS, Res, err, git};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
@@ -147,7 +146,7 @@ pub fn network(root: &Path, op: &str) -> Res<()> {
         _ => return Err(format!("Unknown: {op}")),
     };
     let ssh = git(root, &["config", "core.sshCommand"]).unwrap_or("ssh".into());
-    let out = Command::new("git")
+    let out = project::command("git")
         .arg("-C")
         .arg(root)
         .args(args)

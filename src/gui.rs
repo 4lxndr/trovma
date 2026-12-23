@@ -10,22 +10,43 @@ use std::sync::mpsc;
 use std::time::Duration;
 use std::{env, fs, thread};
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_updater::{Error, Update, UpdaterExt};
 
 pub fn run() -> Res<()> {
-    if !std::io::stdin().is_terminal() {
+    #[cfg(windows)]
+    leave_console();
+    if cfg!(unix) && !std::io::stdin().is_terminal() {
         load_shell_path();
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             overview, places, ssh_keys, pick_folder, clone, find, add, forget, create, load, set_ssh_key, set_profile,
             save_profile, delete_profile, network, commit_ai, save_skill, delete_skill, save_server, delete_server,
             copy_item, save_template, delete_template, save_file, share_rules, set_secret, delete_secret, write_env,
             sync_tool, test_server, start_tool, existing_servers, save_mcp_profile, delete_mcp_profile, choose_mcp,
-            login_connection, assign
+            login_connection, assign, version, check_update, install_update
         ])
         .run(tauri::generate_context!())
         .map_err(err)
+}
+
+/// One binary is CLI and window, so Windows opens a console with the window. Close it if it is ours alone.
+#[cfg(windows)]
+fn leave_console() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
+        fn FreeConsole() -> i32;
+    }
+    let mut list = [0u32; 2];
+    // SAFETY: the buffer has the given length, both calls have no other requirements
+    unsafe {
+        if GetConsoleProcessList(list.as_mut_ptr(), 2) == 1 {
+            FreeConsole();
+        }
+    }
 }
 
 /// Apps opened from Finder get a short PATH without npx, claude and friends.
@@ -333,6 +354,39 @@ fn assign(paths: Vec<PathBuf>, git_profile: Option<String>, mcp_profile: Option<
     if failed.is_empty() { Ok(()) } else { Err(format!("Not assigned:\n{}", failed.join("\n"))) }
 }
 
+#[tauri::command]
+fn version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+async fn find_update(app: &tauri::AppHandle) -> Res<Option<Update>> {
+    // outside a bundle the updater would replace the folder of the binary, such as ~/.cargo/bin
+    if cfg!(target_os = "macos") && !env::current_exe().map_err(err)?.to_string_lossy().contains(".app/Contents/MacOS/") {
+        return Err("Updates only work in the installed app".into());
+    }
+    if cfg!(target_os = "linux") && env::var_os("APPIMAGE").is_none() {
+        return Err("Updates only work in the AppImage".into());
+    }
+    match app.updater().map_err(err)?.check().await {
+        Err(Error::ReleaseNotFound) => Err("No release found".into()),
+        found => found.map_err(err),
+    }
+}
+
+/// Version and notes of a newer release.
+#[tauri::command]
+async fn check_update(app: tauri::AppHandle) -> Res<Option<(String, String)>> {
+    Ok(find_update(&app).await?.map(|u| (u.version, u.body.unwrap_or_default())))
+}
+
+/// The plugin installs only what is signed with our key. Restarts the app.
+#[tauri::command]
+async fn install_update(app: tauri::AppHandle) -> Res<()> {
+    let update = find_update(&app).await?.ok_or("Trovma is up to date")?;
+    update.download_and_install(|_, _| {}, || {}).await.map_err(err)?;
+    app.restart()
+}
+
 /// The login needs a terminal, and opens the browser from there.
 #[tauri::command(async)]
 fn login_connection(name: String) -> Res<()> {
@@ -348,23 +402,38 @@ fn start_tool(path: PathBuf, tool: String) -> Res<()> {
     in_terminal(&path, &[&tool])
 }
 
-/// Terminal runs `trovma <args>`, so the script holds no secret.
-// shortcut: macOS only, add the terminal launch for Linux and Windows with their ports
+/// Opens a terminal that runs `trovma <args>`.
+#[cfg(windows)]
 fn in_terminal(path: &Path, args: &[&str]) -> Res<()> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NEW_CONSOLE: u32 = 0x10;
     let exe = env::current_exe().map_err(err)?;
+    Command::new(exe).args(args).current_dir(path).creation_flags(CREATE_NEW_CONSOLE).spawn().map(drop).map_err(err)
+}
+
+/// Opens a terminal that runs `trovma <args>`, so the script holds no secret.
+#[cfg(unix)]
+fn in_terminal(path: &Path, args: &[&str]) -> Res<()> {
+    use std::os::unix::fs::PermissionsExt;
+    // inside an AppImage the binary's own path is gone once the window closes
+    let exe = env::var_os("APPIMAGE").map(PathBuf::from).map_or_else(env::current_exe, Ok).map_err(err)?;
     let script = env::temp_dir().join(format!("trovma-{}.command", uuid::Uuid::new_v4()));
     let quote = |p: &Path| sh_quote(&p.display().to_string());
     // a login shell, so the tools from the user's PATH are found
     let run = format!("cd {} && exec {} {}", quote(path), quote(&exe), args.join(" "));
     let text = format!("#!/bin/sh\nrm -- \"$0\"\nexec \"${{SHELL:-/bin/sh}}\" -ilc {}\n", sh_quote(&run));
     fs::write(&script, text).map_err(err)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).map_err(err)?;
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).map_err(err)?;
+    if cfg!(target_os = "macos") {
+        let status = Command::new("open").args(["-a", "Terminal"]).arg(&script).status();
+        return if status.map_err(err)?.success() { Ok(()) } else { Err("Terminal does not start".into()) };
     }
-    let status = Command::new("open").args(["-a", "Terminal"]).arg(&script).status();
-    if status.map_err(err)?.success() { Ok(()) } else { Err("Terminal does not start".into()) }
+    let terminals = [("x-terminal-emulator", "-e"), ("gnome-terminal", "--"), ("konsole", "-e"), ("xterm", "-e")];
+    if terminals.iter().any(|(name, option)| Command::new(name).arg(option).arg(&script).spawn().is_ok()) {
+        return Ok(());
+    }
+    let _ = fs::remove_file(&script);
+    Err("No terminal found".into())
 }
 
 #[cfg(test)]

@@ -810,3 +810,23 @@ $("add").onclick = act(addFolder);
 window.addEventListener("focus", () => { if (!$("dialog").open) refresh(true).catch((e) => toast(message(e))); });
 $("main").append(loader("Trovma is checking your projects …"));
 refresh().catch((e) => { render(); toast(message(e)); });
+
+// ---------- updates ----------
+
+async function checkUpdate() {
+  const found = await invoke("check_update");
+  if (!found) return false;
+  const [version, notes] = found;
+  $("update").className = "primary";
+  $("update").textContent = `Update to ${version}`;
+  $("update").onclick = () => openDialog(`Update to version ${version}`, [
+    notes ? h("p", { className: "log" }, notes) : null,
+    h("p", { className: "muted" }, "Trovma downloads the update, verifies the signature and restarts."),
+  ].filter(Boolean), "Install", () => invoke("install_update"));
+  return true;
+}
+
+invoke("version").then((v) => ($("update").textContent = `Version ${v}`));
+$("update").title = "Check for updates";
+$("update").onclick = act(async () => { if (!(await checkUpdate())) toast("Trovma is up to date."); });
+checkUpdate().catch(() => {}); // offline or not set up: the button still tells why

@@ -53,7 +53,7 @@ fn tail(text: &str) -> String {
 
 fn test_stdio(root: &Path, config: &Value, secrets: &[(String, String)]) -> Res<String> {
     let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), String::from);
-    let mut cmd = Command::new(config["command"].as_str().ok_or("“command” is missing")?);
+    let mut cmd = project::command(config["command"].as_str().ok_or("“command” is missing")?);
     cmd.args(config["args"].as_array().into_iter().flatten().map(text))
         .envs(secrets.iter().cloned())
         .envs(config["env"].as_object().into_iter().flatten().map(|(k, v)| (k, text(v))))
@@ -86,6 +86,8 @@ fn test_stdio(root: &Path, config: &Value, secrets: &[(String, String)]) -> Res<
     let answer = receive.recv_timeout(Duration::from_secs(45));
     #[cfg(unix)]
     let _ = Command::new("kill").args(["-KILL", "--", &format!("-{}", child.id())]).stderr(Stdio::null()).status();
+    #[cfg(windows)]
+    let _ = project::command("taskkill").args(["/F", "/T", "/PID", &child.id().to_string()]).output();
     let _ = child.kill();
     let _ = child.wait();
     match answer {
@@ -120,7 +122,7 @@ fn test_http(config: &Value) -> Res<String> {
         }
         input += &format!("{key} = \"{}\"\n", v.replace('\\', r"\\").replace('"', "\\\""));
     }
-    let mut child = Command::new("curl")
+    let mut child = project::command("curl")
         .args(["-q", "-sS", "-m", "15", "-o", if cfg!(windows) { "NUL" } else { "/dev/null" }, "-w", "%{http_code}", "-K", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
