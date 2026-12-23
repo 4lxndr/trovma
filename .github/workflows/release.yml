@@ -3,16 +3,25 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  # builds an existing tag with the workflow on main, for when the run of the tag itself cannot finish
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag, such as v0.2.0
+        required: true
 permissions:
   contents: read
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
   build:
+    # GitHub is often short of Arm Macs and then drops the job after 15 minutes
     strategy:
       matrix:
         include:
-          - { os: macos-latest, target: aarch64-apple-darwin, bundles: "app,dmg" }
-          - { os: macos-latest, target: x86_64-apple-darwin, bundles: "app,dmg" }
+          - { os: macos-26-intel, target: aarch64-apple-darwin, bundles: "app,dmg" }
+          - { os: macos-26-intel, target: x86_64-apple-darwin, bundles: "app,dmg" }
           - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, bundles: appimage }
           - { os: windows-latest, target: x86_64-pc-windows-msvc, bundles: nsis }
     runs-on: ${{ matrix.os }}
@@ -21,8 +30,10 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
       - name: Check that the tag matches Cargo.toml
-        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+        run: grep -qx "version = \"${TAG#v}\"" Cargo.toml
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libdbus-1-dev patchelf xdg-utils
       - run: rustup target add ${{ matrix.target }}
@@ -38,7 +49,7 @@ jobs:
           cd target/${{ matrix.target }}/release/bundle
           arch=${{ matrix.target }}; arch=${arch%%-*}
           for f in macos/Trovma.app.tar.gz{,.sig}; do
-            [ -f "$f" ] && cp "$f" "$GITHUB_WORKSPACE/out/Trovma_${GITHUB_REF_NAME#v}_$arch${f#macos/Trovma}"
+            [ -f "$f" ] && cp "$f" "$GITHUB_WORKSPACE/out/Trovma_${TAG#v}_$arch${f#macos/Trovma}"
           done
           for f in dmg/*.dmg appimage/*.AppImage{,.sig} nsis/*-setup.exe{,.sig}; do
             [ -f "$f" ] && cp "$f" "$GITHUB_WORKSPACE/out/"
@@ -57,13 +68,15 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: out
           merge-multiple: true
-      - run: node scripts/manifest.mjs out "${GITHUB_REF_NAME#v}" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases"
+      - run: node scripts/manifest.mjs out "${TAG#v}" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases"
       - run: |
           rm out/*.sig
-          gh release create "$GITHUB_REF_NAME" out/* --generate-notes --verify-tag
+          gh release create "$TAG" out/* --generate-notes --verify-tag
         env:
           GH_TOKEN: ${{ github.token }}
