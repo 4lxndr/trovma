@@ -1,0 +1,18 @@
+[package]
+name = "idee"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+dirs = "7.0.0"
+keyring = { version = "3", features = ["apple-native"] }
+rpassword = "7.5.5"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+tauri = "2"
+tauri-plugin-dialog = "2"
+uuid = { version = "1.30.0", features = ["v4"] }
+
+[build-dependencies]
+tauri-build = "2"

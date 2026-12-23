@@ -3,3 +3,5 @@ node_modules/
 target/
 dist/
 .DS_Store
+gen/
+.playwright-mcp/

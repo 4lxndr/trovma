@@ -1,0 +1,81 @@
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#ffffff, #17171b);
+  --side: light-dark(#f4f4f7, #1f1f25);
+  --card: light-dark(#ffffff, #212128);
+  --line: light-dark(#e3e3ea, #33333d);
+  --text: light-dark(#1b1b22, #ececf1);
+  --muted: light-dark(#636370, #a0a0ae);
+  --accent: light-dark(#5746d9, #6d5ce8);
+  --ok: light-dark(#18794e, #4cc38a);
+  --bad: light-dark(#c62a2f, #ff8b8b);
+  --warn: light-dark(#8f5b00, #f0b849);
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; height: 100vh; display: grid; grid-template-columns: 230px 1fr;
+  font: 14px/1.5 system-ui, sans-serif; color: var(--text); background: var(--bg);
+}
+button, input, select, textarea { font: inherit; color: inherit; }
+button {
+  padding: 6px 13px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--card); cursor: pointer;
+}
+button:hover { border-color: var(--accent); }
+button:disabled { opacity: .5; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 550; }
+button.danger { color: var(--bad); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+aside {
+  display: flex; flex-direction: column; gap: 8px; padding: 18px 12px; min-height: 0;
+  background: var(--side); border-right: 1px solid var(--line);
+}
+aside h1 { margin: 0 8px 4px; font-size: 13px; font-weight: 600; color: var(--muted); }
+nav { flex: 1; overflow: auto; padding: 2px; }
+nav button {
+  display: block; width: 100%; margin-bottom: 2px; padding: 7px 10px; text-align: left;
+  border-color: transparent; background: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+nav button[aria-current=true] { background: var(--card); border-color: var(--line); font-weight: 600; }
+
+main { overflow: auto; padding: 24px 32px 40px; }
+header { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+h2 { margin: 0; font-size: 22px; letter-spacing: -.01em; }
+.muted { color: var(--muted); }
+.path { font-size: 12.5px; overflow-wrap: anywhere; }
+[role=tablist] { display: flex; gap: 22px; margin: 20px 0 18px; border-bottom: 1px solid var(--line); }
+[role=tab] { padding: 8px 0; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; color: var(--muted); }
+[role=tab][aria-selected=true] { color: var(--text); border-color: var(--accent); font-weight: 600; }
+
+.rows { border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
+.row { display: flex; align-items: center; gap: 14px; padding: 12px 16px; }
+.row + .row { border-top: 1px solid var(--line); }
+.row > :first-child { flex: 1; min-width: 0; }
+.row .muted { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 13px; }
+.ok { color: var(--ok); } .bad { color: var(--bad); } .warn { color: var(--warn); }
+.bar { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 14px; }
+.empty { max-width: 420px; margin: 18vh auto 0; text-align: center; }
+.empty h2 { margin-bottom: 8px; }
+
+dialog {
+  width: min(660px, 92vw); padding: 22px; border: 1px solid var(--line); border-radius: 14px;
+  background: var(--bg); color: var(--text); box-shadow: 0 20px 60px #0005;
+}
+dialog::backdrop { background: #0006; }
+dialog h2 { font-size: 18px; margin-bottom: 14px; }
+label { display: block; margin-bottom: 14px; font-weight: 550; }
+input, select, textarea {
+  display: block; width: 100%; margin-top: 5px; padding: 8px 10px; font-weight: 400;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--card);
+}
+.row select { width: auto; max-width: 60%; margin: 0; }
+textarea { min-height: 300px; resize: vertical; font: 13px/1.55 ui-monospace, monospace; }
+.actions { display: flex; justify-content: flex-end; gap: 8px; }
+.error { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--bad); }
+.error:empty { display: none; }
+#toast {
+  position: fixed; right: 24px; bottom: 24px; max-width: 420px; padding: 10px 16px; border-radius: 10px;
+  background: var(--text); color: var(--bg); white-space: pre-wrap;
+}
+#toast:empty { display: none; }
