@@ -49,10 +49,7 @@ fn main() {
         ["scan"] => cli_scan("."),
         ["scan", path] => cli_scan(path),
         ["mcp"] => cli_mcp(),
-        ["mcp", "use", profile] => here().and_then(|r| {
-            let extra = connections::choice(&r).map(|c| c.extra).unwrap_or_default();
-            connections::choose(&r, if profile == "-" { "" } else { profile }, &extra)
-        }),
+        ["mcp", "use", profile] => here().and_then(|r| connections::set_profile(&r, if profile == "-" { "" } else { profile })),
         ["mcp", "login", name] => connections::login(name),
         ["env"] => here().and_then(|r| secrets::write_env(&r)).map(|n| println!("{n} values written to .env")),
         ["sync", tool] => here().and_then(|r| sync::apply(&r, tool)).map(|notes| notes.iter().for_each(|n| println!("! {n}"))),

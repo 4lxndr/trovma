@@ -19,6 +19,8 @@ The AI tools only get the credentials when started through Trovma (`trovma claud
 “Add folder” and `trovma add <folder>` find every repo below a folder.
 Hidden folders, `node_modules`, `vendor`, `target`, `Library`, submodules and worktrees are skipped.
 
+“Assign profile” sets the Git and MCP profile for all added projects below a folder at once.
+
 An MCP connection is a server with a specific account, for example `stripe-clients`. MCP profiles bundle them.
 `trovma claude` passes the project's choice at launch. Connections with the same name and configuration
 share the sign-in in Claude Code, different names separate the accounts.

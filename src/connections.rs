@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs};
 
-const PROFILE: &str = "trovma.mcp";
+pub const PROFILE: &str = "trovma.mcp";
 const EXTRA: &str = "trovma.connections";
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -187,9 +187,16 @@ pub fn delete_profile(name: &str) -> Res<()> {
 // ---------- choice per project ----------
 
 pub fn choice(root: &Path) -> Res<Choice> {
-    let config = |key| git(root, &["config", "--local", key]).ok();
-    let extra = config(EXTRA).unwrap_or_default().split_whitespace().map(String::from).collect();
-    resolve(config(PROFILE), extra, &profiles()?)
+    resolve(git(root, &["config", "--local", PROFILE]).ok(), extra(root), &profiles()?)
+}
+
+fn extra(root: &Path) -> Vec<String> {
+    git(root, &["config", "--local", EXTRA]).unwrap_or_default().split_whitespace().map(String::from).collect()
+}
+
+/// Connections chosen for the project itself stay.
+pub fn set_profile(root: &Path, profile: &str) -> Res<()> {
+    choose(root, profile, &extra(root))
 }
 
 /// A missing profile is an error: starting anyway could use the wrong account.
@@ -207,6 +214,7 @@ fn resolve(profile: Option<String>, extra: Vec<String>, profiles: &[Profile]) ->
 
 /// An empty profile means none.
 pub fn choose(root: &Path, profile: &str, extra: &[String]) -> Res<()> {
+    project::root_of(root)?;
     if !profile.is_empty() && !profiles()?.iter().any(|p| p.name == profile) {
         return Err(format!("MCP profile “{profile}” does not exist"));
     }

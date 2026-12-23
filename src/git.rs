@@ -1,3 +1,4 @@
+use crate::connections;
 use crate::project::{self, PROTOCOLS, Res, err, git};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -89,12 +90,14 @@ pub struct State {
     pub behind: u32,
     pub email: String,
     pub profile: Option<String>,
+    pub mcp_profile: Option<String>,
 }
 
 pub fn state(root: &Path) -> Res<State> {
     let mut s = parse_state(&git(root, &["status", "--porcelain=v2", "--branch"])?);
     s.email = git(root, &["config", "user.email"]).unwrap_or_default();
     s.profile = config(root, "trovma.profile");
+    s.mcp_profile = config(root, connections::PROFILE);
     Ok(s)
 }
 

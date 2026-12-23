@@ -22,7 +22,7 @@ pub fn run() -> Res<()> {
             save_profile, delete_profile, network, commit_ai, save_skill, delete_skill, save_server, delete_server,
             copy_item, save_template, delete_template, save_file, share_rules, set_secret, delete_secret, write_env,
             sync_tool, test_server, start_tool, existing_servers, save_mcp_profile, delete_mcp_profile, choose_mcp,
-            login_connection
+            login_connection, assign
         ])
         .run(tauri::generate_context!())
         .map_err(err)
@@ -317,6 +317,22 @@ fn choose_mcp(path: PathBuf, profile: String, extra: Vec<String>) -> Res<()> {
     connections::choose(&path, &profile, &extra)
 }
 
+/// `None` leaves that profile as it is, an empty MCP profile removes it.
+#[tauri::command(async)]
+fn assign(paths: Vec<PathBuf>, git_profile: Option<String>, mcp_profile: Option<String>) -> Res<()> {
+    let git_profile = git_profile.map(|name| git::profile(&name)).transpose()?;
+    let one = |path: &Path| {
+        if let Some(p) = &git_profile {
+            git::apply(path, p)?;
+        }
+        mcp_profile.as_deref().map_or(Ok(()), |name| connections::set_profile(path, name))
+    };
+    // one broken project must not stop the others
+    let failed: Vec<String> =
+        paths.iter().filter_map(|p| one(p).err().map(|e| format!("{}: {e}", p.display()))).collect();
+    if failed.is_empty() { Ok(()) } else { Err(format!("Not assigned:\n{}", failed.join("\n"))) }
+}
+
 /// The login needs a terminal, and opens the browser from there.
 #[tauri::command(async)]
 fn login_connection(name: String) -> Res<()> {
@@ -355,6 +371,17 @@ fn in_terminal(path: &Path, args: &[&str]) -> Res<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn assign_reports_failures_and_still_does_the_rest() {
+        let r = project::tests::repo();
+        project::git(&r.0, &["config", "trovma.mcp", "Old"]).unwrap();
+        project::git(&r.0, &["config", "trovma.connections", "a b"]).unwrap();
+        let e = assign(vec!["/does/not/exist".into(), r.0.clone()], None, Some(String::new())).unwrap_err();
+        assert!(e.contains("/does/not/exist") && !e.contains(&r.0.display().to_string()));
+        assert_eq!(connections::choice(&r.0).unwrap().active, ["a", "b"]);
+        assert_eq!(git::state(&r.0).unwrap().mcp_profile, None);
+    }
 
     /// The shape `ui/app.js` relies on.
     #[test]

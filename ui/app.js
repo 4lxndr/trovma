@@ -203,28 +203,83 @@ async function addFolder() {
   if (!found.length || found[0].path === path) return go(await invoke("add", { path }));
   const fresh = found.filter((f) => !f.known);
   if (!fresh.length) return toast(`All ${found.length} repos below ${base(path)} are already added.`);
-  const boxes = fresh.map((f) => h("input", { type: "checkbox", checked: !f.nested, value: f.path }));
+  const [boxes, list] = pathList(path, fresh.map((f) => [f.path, !f.nested, f.nested ? "inside another repo" : ""]));
+  const [assign, profileFields] = profileChoice();
+  const known = found.length - fresh.length;
+  openDialog(`${fresh.length} new repos found`, [
+    known ? h("p", { className: "muted" }, `Already added: ${known}`) : null,
+    ...list, ...profileFields,
+  ].filter(Boolean), "Add", async () => {
+    const chosen = checkedNames(boxes);
+    if (!chosen.length) throw "Please select at least one repo.";
+    for (const p of chosen) await invoke("add", { path: p });
+    try { await assign(chosen); } finally { await go("home"); }
+  });
+}
+
+// Checkboxes for paths below `folder`, items are [path, checked, note].
+function pathList(folder, items) {
+  const boxes = items.map(([value, checked]) => h("input", { type: "checkbox", value, checked }));
   const all = h("input", { type: "checkbox" });
   const update = () => {
-    const n = boxes.filter((b) => b.checked).length;
+    const n = checkedNames(boxes).length;
     all.checked = n === boxes.length;
     all.indeterminate = n > 0 && n < boxes.length;
   };
   all.onchange = () => boxes.forEach((b) => (b.checked = all.checked));
   boxes.forEach((b) => (b.onchange = update));
   update();
-  const known = found.length - fresh.length;
-  openDialog(`${fresh.length} new repos found`, [
-    known ? h("p", { className: "muted" }, `Already added: ${known}`) : null,
+  return [boxes, [
     h("label", { className: "check" }, all, "Select all"),
-    h("div", { className: "checks" }, fresh.map((f, i) => h("label", { className: "check" }, boxes[i],
-      h("span", {}, f.path.startsWith(`${path}/`) ? f.path.slice(path.length + 1) : f.path, f.nested ? state("muted", " · inside another repo") : null)))),
-  ].filter(Boolean), "Add", async () => {
-    const chosen = boxes.filter((b) => b.checked);
-    if (!chosen.length) throw "Please select at least one repo.";
-    for (const b of chosen) await invoke("add", { path: b.value });
-    await go("home");
+    h("div", { className: "checks" }, items.map(([path, , note], i) => h("label", { className: "check" }, boxes[i],
+      h("span", {}, path.startsWith(`${folder}/`) ? path.slice(folder.length + 1) : path, note ? state("muted", ` · ${note}`) : null)))),
+  ]];
+}
+
+// Returns a function that assigns the chosen profiles to paths, and the fields for a dialog.
+function profileChoice() {
+  const names = (list) => list.map((p) => [`=${p.name}`, p.name]);
+  const gitProfile = select([["", "Do not change"], ...names(overview.profiles)]);
+  const mcpProfile = select([["", "Do not change"], ...names(overview.mcp.profiles), ["=", "No profile"]]);
+  const value = (el) => (el.value ? el.value.slice(1) : null);
+  return [async (paths) => {
+    if (gitProfile.value || mcpProfile.value) await invoke("assign", { paths, gitProfile: value(gitProfile), mcpProfile: value(mcpProfile) });
+    return !!(gitProfile.value || mcpProfile.value);
+  }, [
+    overview.profiles.length ? field("Git profile", gitProfile) : null,
+    overview.mcp.profiles.length ? field("MCP profile", mcpProfile) : null,
+  ]];
+}
+
+const profileText = (g) => [g?.profile && `Git: ${g.profile}`, g?.mcp_profile && `MCP: ${g.mcp_profile}`].filter(Boolean).join(" · ");
+
+function assignDialog(folder) {
+  if (!overview.profiles.length && !overview.mcp.profiles.length) throw "Create a Git profile or MCP profile first.";
+  const inside = overview.projects.filter(([p]) => p.startsWith(`${folder}/`));
+  const [boxes, list] = pathList(folder, inside.map(([p, g]) => [p, !profileText(g.Ok), profileText(g.Ok) || g.Ok?.email]));
+  const [assign, fields] = profileChoice();
+  openDialog(`Profile for everything below ${base(folder)}`, [
+    ...fields,
+    h("p", { className: "muted" }, "A Git profile replaces SSH key, name and email. Projects that already have a profile are not preselected."),
+    ...list,
+  ].filter(Boolean), "Assign", async () => {
+    const chosen = checkedNames(boxes);
+    if (!chosen.length) throw "Please select at least one project.";
+    try { if (!(await assign(chosen))) throw "Please select a profile."; } finally { await refresh(); }
+    toast(chosen.length === 1 ? "1 project assigned" : `${chosen.length} projects assigned`);
   });
+}
+
+// Projects by folder; a repo inside another project is listed with that project.
+function folders() {
+  const paths = overview.projects.map(([p]) => p);
+  const groups = new Map();
+  for (const project of overview.projects) {
+    const outer = paths.filter((p) => project[0] === p || project[0].startsWith(`${p}/`)).sort((a, b) => a.length - b.length)[0];
+    const folder = outer.slice(0, outer.lastIndexOf("/"));
+    groups.set(folder, [...(groups.get(folder) ?? []), project]);
+  }
+  return [...groups].sort(([a], [b]) => a.localeCompare(b));
 }
 
 async function profileDialog(profile) {
@@ -663,6 +718,13 @@ const TABS = {
 
 // ---------- pages ----------
 
+const projectRows = (projects) => rows(projects.map(([path, g]) => row(label(path),
+  g.Err ?? [g.Ok.branch, gitText(g.Ok), g.Ok.email, profileText(g.Ok)].filter(Boolean).join(" · "),
+  g.Ok?.behind ? button("Pull", network(path, "pull", "Up to date")) : null,
+  g.Ok?.ahead ? button("Push", network(path, "push", "Pushed")) : null,
+  button("Open", () => go(path)))),
+"No project yet. Clone a repo, create one or add an existing folder.");
+
 const PAGES = {
   home: ["All projects", () => h("div", {},
     h("header", {}, h("h2", {}, "All projects"), overview.projects.length ? button("Fetch all", async () => {
@@ -675,12 +737,11 @@ const PAGES = {
       await refresh();
       toast(failed.length ? `Not reachable: ${failed.join(", ")}` : "All projects fetched");
     }) : null),
-    h("div", { className: "page" }, rows(overview.projects.map(([path, g]) => row(label(path),
-      g.Err ?? `${g.Ok.branch} · ${gitText(g.Ok)}${g.Ok.email ? ` · ${g.Ok.email}` : ""}`,
-      g.Ok?.behind ? button("Pull", network(path, "pull", "Up to date")) : null,
-      g.Ok?.ahead ? button("Push", network(path, "push", "Pushed")) : null,
-      button("Open", () => go(path)))),
-    "No project yet. Clone a repo, create one or add an existing folder.")))],
+    h("div", { className: "page" }, folders().map(([folder, projects]) => [
+      h("div", { className: "bar folder" }, h("h3", { title: folder }, `${base(folder)} (${projects.length})`),
+        button("Assign profile", () => assignDialog(folder))),
+      projectRows(projects)]),
+    overview.projects.length ? null : projectRows([])))],
   library: ["Library", () => h("div", {},
     h("header", {}, h("h2", {}, "Library")),
     h("div", { className: "page" },
