@@ -279,3 +279,32 @@ fn start_tool(path: PathBuf, tool: String) -> Res<()> {
     let status = Command::new("open").args(["-a", "Terminal"]).arg(&script).status();
     if status.map_err(err)?.success() { Ok(()) } else { Err("Terminal does not start".into()) }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The shape `ui/app.js` relies on.
+    #[test]
+    fn load_has_the_shape_the_ui_reads() {
+        let r = project::tests::repo();
+        project::save_server(&r.0, "s", json!({"command": "sh", "env": {"TROVMA_X": "${TROVMA_X}"}}), true).unwrap();
+        fs::write(r.0.join("AGENTS.md"), "x").unwrap();
+        let v = serde_json::to_value(load(r.0.clone())).unwrap();
+        for (path, want) in [
+            ("/servers/Ok/0/program_found", json!(true)),
+            ("/servers/Ok/0/plaintext", json!([])),
+            ("/credentials/Ok/0", json!({"name": "TROVMA_X", "required": true, "source": "missing", "dotenv": false})),
+            ("/git/Ok/upstream", json!(false)),
+            ("/ai_changes/Ok/0", json!({"file": ".mcp.json", "new": true})),
+            ("/tools/0/state", json!("off")),
+            ("/findings/0/risky", json!(true)),
+            ("/files/AGENTS.md", json!({"Ok": "x"})),
+            ("/files/CLAUDE.md", json!({"Ok": null})),
+            ("/ssh_key", json!(null)),
+        ] {
+            assert_eq!(v.pointer(path), Some(&want), "{path}");
+        }
+    }
+}

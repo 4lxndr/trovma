@@ -2,9 +2,14 @@ const { invoke } = window.__TAURI__.core;
 const $ = (id) => document.getElementById(id);
 const base = (path) => path.split(/[\\/]/).pop();
 
-let list = [];
-let current = null; // result of `load`
+let page = "home"; // "home", "library", "profiles" or a project path
 let tab = "Overview";
+let overview = { projects: [], profiles: [], templates: [] };
+let current = null; // result of `load`
+let places = null;
+const tests = {}; // `${path}\n${server}` → { ok, text }
+
+// ---------- helpers ----------
 
 function h(tag, props = {}, ...children) {
   const el = document.createElement(tag);
@@ -20,15 +25,18 @@ let toastTimer;
 function toast(text) {
   $("toast").textContent = text;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => ($("toast").textContent = ""), 6000);
+  toastTimer = setTimeout(() => ($("toast").textContent = ""), 8000);
 }
+
+const message = (e) => e.message ?? String(e);
 
 // Wraps a button action: disables the button while running, shows errors.
 const act = (fn) => async (event) => {
   const button = event.currentTarget;
   button.disabled = true;
-  try { await fn(); } catch (e) { toast(String(e)); } finally { button.disabled = false; }
+  try { await fn(); } catch (e) { toast(message(e)); } finally { button.disabled = false; }
 };
+const button = (label, fn, cls = "") => h("button", { className: cls, onclick: act(fn) }, label);
 
 function openDialog(title, fields, label, submit, danger = false) {
   const error = h("p", { className: "error", role: "alert" });
@@ -39,7 +47,7 @@ function openDialog(title, fields, label, submit, danger = false) {
       error.textContent = "";
       ok.disabled = true;
       try { await submit(); $("dialog").close(); }
-      catch (e) { error.textContent = e.message ?? String(e); }
+      catch (e) { error.textContent = message(e); }
       finally { ok.disabled = false; }
     },
   }, h("h2", {}, title), fields, error,
@@ -50,106 +58,241 @@ function openDialog(title, fields, label, submit, danger = false) {
 }
 
 const confirmDelete = (title, text, run) =>
-  openDialog(title, [h("p", {}, text)], "Delete", async () => { await run(); await reload(); }, true);
+  openDialog(title, [h("p", {}, text)], "Delete", async () => { await run(); await refresh(); }, true);
 
-// ---------- projects ----------
+const input = (props = {}) => h("input", { required: true, spellcheck: false, autocomplete: "off", ...props });
+const select = (options, value, props = {}) => {
+  const el = h("select", props, options.map(([v, text]) => h("option", { value: v }, text)));
+  if (value != null) el.value = value;
+  return el;
+};
+const field = (label, el) => h("label", {}, label, el);
 
-async function reload() { await show(current.path); }
+function folderField(label) {
+  const el = input({ readOnly: true, placeholder: "Click to choose a folder" });
+  el.onclick = async () => (el.value = (await invoke("pick_folder")) ?? el.value);
+  el.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); el.onclick(); } };
+  return [el, field(label, el)];
+}
 
-async function show(path) {
-  if (current?.path !== path) tab = "Overview";
-  current = await invoke("load", { path });
+const row = (title, sub, ...rest) => h("div", { className: "row" },
+  h("div", {}, h("div", {}, title), sub ? h("div", { className: "muted" }, sub) : null),
+  h("div", { className: "group" }, rest));
+const state = (cls, text) => h("span", { className: cls }, text);
+const rows = (items, empty) =>
+  items.length ? h("div", { className: "rows" }, items) : h("p", { className: "muted" }, empty);
+const bar = (text, ...buttons) =>
+  h("div", { className: "bar" }, h("span", { className: "muted" }, text), h("div", { className: "group" }, buttons));
+const h3 = (text) => h("h3", {}, text);
+
+// Rust results arrive as {Ok: …} or {Err: …}.
+const view = (result, fn) => "Err" in result ? h("p", { className: "error" }, result.Err) : fn(result.Ok);
+
+// ---------- navigation ----------
+
+let shown = "";
+
+// `quiet` redraws only if something changed, so a click that focuses the window is not lost.
+async function refresh(quiet = false) {
+  const wanted = page;
+  const data = await Promise.all([
+    invoke("overview"),
+    wanted === "library" ? invoke("places") : null,
+    ["home", "library", "profiles"].includes(wanted) ? null : invoke("load", { path: wanted }),
+  ]);
+  if (wanted !== page) return; // the user moved on meanwhile
+  const next = JSON.stringify([wanted, data]);
+  if (quiet && next === shown) return;
+  shown = next;
+  overview = data[0];
+  places = data[1];
+  current = data[2];
   render();
 }
 
-async function refreshList(path) {
-  list = await invoke("projects");
-  if (path ?? list[0]) await show(path ?? list[0]);
-  else render();
+async function go(target, targetTab = "Overview") {
+  page = target;
+  tab = targetTab;
+  await refresh();
 }
+
+// ---------- dialogs: projects ----------
+
+const profileOptions = (none) => [["", none], ...overview.profiles.map((p) => [p.name, p.name])];
 
 async function cloneDialog() {
   const keys = await invoke("ssh_keys");
-  const url = h("input", { required: true, placeholder: "git@gitlab.com:team/project.git", spellcheck: false });
-  const key = h("select", { required: true }, keys.map((k) => h("option", { value: k }, base(k))));
-  const parent = h("input", { required: true, readOnly: true, placeholder: "Choose folder", onclick: pick });
-  async function pick() { parent.value = (await invoke("pick_folder")) ?? parent.value; }
-  openDialog("Clone repo", [
-    h("label", {}, "Repository URL", url),
-    h("label", {}, "SSH key", key),
-    h("label", {}, "Clone into", parent),
-    h("p", {}, h("button", { type: "button", onclick: pick }, "Choose folder")),
-  ], "Clone", async () => {
-    if (!parent.value) throw "Please choose a folder.";
-    await refreshList(await invoke("clone", { url: url.value.trim(), parent: parent.value, key: key.value }));
-  });
+  const url = input({ placeholder: "git@gitlab.com:team/project.git" });
+  const key = select([["", "Git default"], ...keys.map((k) => [k, base(k)])], keys[0] ?? "");
+  const keyField = field("SSH key", key);
+  const profile = select(profileOptions("No profile, choose an SSH key"), overview.profiles[0]?.name ?? "");
+  const update = () => (keyField.hidden = profile.value !== "");
+  profile.onchange = update;
+  update();
+  const [parent, parentField] = folderField("Clone into");
+  openDialog("Clone repo", [field("Repository URL", url), field("Git profile", profile), keyField, parentField],
+    "Clone", async () => {
+      if (!parent.value) throw "Please choose a folder.";
+      const path = await invoke("clone", { url: url.value.trim(), parent: parent.value, key: key.value, profile: profile.value });
+      await go(path);
+      if (current?.findings.some((f) => f.risky)) { tab = "Security"; render(); }
+    });
+}
+
+function createDialog() {
+  const name = input({ placeholder: "my-project" });
+  const template = select([["", "No template"], ...overview.templates.map((t) => [t, t])]);
+  const profile = select(profileOptions("No profile"), overview.profiles[0]?.name ?? "");
+  const [parent, parentField] = folderField("Create in");
+  openDialog("New project", [field("Name", name), field("Template", template), field("Git profile", profile), parentField],
+    "Create", async () => {
+      if (!parent.value) throw "Please choose a folder.";
+      await go(await invoke("create", { parent: parent.value, name: name.value, template: template.value, profile: profile.value }));
+    });
 }
 
 async function addFolder() {
   const path = await invoke("pick_folder");
-  if (path) await refreshList(await invoke("add", { path }));
+  if (path) await go(await invoke("add", { path }));
 }
 
-// ---------- editors ----------
+async function profileDialog(profile) {
+  const keys = await invoke("ssh_keys");
+  const name = input({ value: profile?.name ?? "", readOnly: !!profile, placeholder: "Work" });
+  const user = input({ value: profile?.user ?? "" });
+  const email = input({ value: profile?.email ?? "", type: "email" });
+  const key = select([["", "Git default"], ...keys.map((k) => [k, base(k)])], profile?.ssh_key ?? "");
+  openDialog(profile ? `Profile ${profile.name}` : "New Git profile", [
+    field("Profile name", name), field("Name in commits", user), field("Email in commits", email), field("SSH key", key),
+    profile ? h("p", { className: "muted" }, "Projects with this profile are updated right away.") : null,
+  ].filter(Boolean), "Save", async () => {
+    await invoke("save_profile", { profile: { name: name.value, user: user.value, email: email.value, ssh_key: key.value } });
+    await refresh();
+  });
+}
 
-function skillDialog(skill) {
-  const name = h("input", { required: true, value: skill?.name ?? "", readOnly: !!skill, spellcheck: false });
+function commitDialog(changes) {
+  const text = input({ value: "Update AI setup" });
+  openDialog("Commit AI setup", [
+    h("p", { className: "muted" }, "Only these files go into the commit, everything else is left alone:"),
+    h("ul", { className: "files mono" }, changes.map((c) => h("li", {}, c.file))),
+    field("Message", text),
+  ], "Commit", async () => { await invoke("commit_ai", { path: page, message: text.value }); await refresh(); });
+}
+
+// ---------- dialogs: contents ----------
+
+function skillDialog(path, skill) {
+  const name = input({ value: skill?.name ?? "", readOnly: !!skill });
   const content = h("textarea", {
     spellcheck: false,
-    value: skill?.content ?? "---\nname: my-skill\ndescription: When Claude should use this skill\n---\n\nInstructions for Claude.\n",
+    value: skill?.content ?? "---\nname: my-skill\ndescription: When to use the skill\n---\n\nInstructions for the AI.\n",
   });
-  openDialog(skill ? `Skill ${skill.name}` : "New skill",
-    [h("label", {}, "Name", name), h("label", {}, "SKILL.md", content)], "Save", async () => {
-      await invoke("save_skill", { path: current.path, name: name.value, content: content.value, create: !skill });
-      await reload();
+  openDialog(skill ? `Skill ${skill.name}` : "New skill", [field("Name", name), field("SKILL.md", content)], "Save",
+    async () => {
+      await invoke("save_skill", { path, name: name.value, content: content.value, create: !skill });
+      await refresh();
     });
 }
 
-const TEMPLATES = {
+const SERVER_TEMPLATES = {
   "Local program": { command: "npx", args: ["-y", "package-name"], env: { API_TOKEN: "${API_TOKEN}" } },
   "HTTP": { type: "http", url: "https://example.com/mcp", headers: { Authorization: "Bearer ${API_TOKEN}" } },
 };
 
-function serverDialog(server) {
+function serverDialog(path, server) {
   const text = (config) => JSON.stringify(config, null, 2);
-  const name = h("input", { required: true, value: server?.name ?? "", readOnly: !!server, spellcheck: false });
-  const config = h("textarea", { spellcheck: false, value: text(server?.config ?? TEMPLATES["Local program"]) });
-  const kind = h("select", { onchange: () => (config.value = text(TEMPLATES[kind.value])) },
-    Object.keys(TEMPLATES).map((k) => h("option", {}, k)));
+  const name = input({ value: server?.name ?? "", readOnly: !!server });
+  const config = h("textarea", { spellcheck: false, value: text(server?.config ?? SERVER_TEMPLATES["Local program"]) });
+  const kind = select(Object.keys(SERVER_TEMPLATES).map((k) => [k, k]));
+  kind.onchange = () => (config.value = text(SERVER_TEMPLATES[kind.value]));
   openDialog(server ? `MCP server ${server.name}` : "New MCP server", [
-    h("label", {}, "Name", name),
-    server ? null : h("label", {}, "Template", kind),
-    h("label", {}, "Configuration", config),
+    field("Name", name),
+    server ? null : field("Template", kind),
+    field("Configuration", config),
     h("p", { className: "muted" }, "This file ends up in the repo. Write tokens as placeholders, for example ${API_TOKEN}."),
   ].filter(Boolean), "Save", async () => {
     let parsed;
     try { parsed = JSON.parse(config.value); } catch (e) { throw `Not valid JSON: ${e.message}`; }
-    await invoke("save_server", { path: current.path, name: name.value, config: parsed, create: !server });
-    await reload();
+    await invoke("save_server", { path, name: name.value, config: parsed, create: !server });
+    await refresh();
   });
+}
+
+async function importDialog(kind) {
+  const p = await invoke("places");
+  const items = kind === "skill"
+    ? [...p.library_skills.map((s) => [p.library, s.name, "Library"]), ...p.global_skills.map((s) => [p.home, s.name, "Global"])]
+    : p.library_servers.map((s) => [p.library, s.name, "Library"]);
+  if (!items.length) throw "Your library is still empty. Add something there or choose “To library” in a project.";
+  const choice = select(items.map(([, name, from], i) => [String(i), `${name} (${from})`]));
+  openDialog(kind === "skill" ? "Import skill" : "Import MCP server", [field("Selection", choice)], "Import", async () => {
+    const [from, name] = items[choice.value];
+    await invoke("copy_item", { kind, from, to: page, name });
+    await refresh();
+  });
+}
+
+async function toLibrary(kind, from, name) {
+  const library = places?.library ?? (await invoke("places")).library;
+  await invoke("copy_item", { kind, from, to: library, name });
+  toast(`${name} is now in your library`);
+  if (page === "library") await refresh();
 }
 
 function secretDialog(name) {
-  const value = h("input", { type: "password", required: true, autocomplete: "off" });
+  const value = input({ type: "password" });
   openDialog(name, [
-    h("label", {}, "Value", value),
+    field("Value", value),
     h("p", { className: "muted" }, "Stored only in your keychain, not in the repo."),
-  ], "Save", async () => {
-    await invoke("set_secret", { path: current.path, name, value: value.value });
-    await reload();
+  ], "Save", async () => { await invoke("set_secret", { path: page, name, value: value.value }); await refresh(); });
+}
+
+const FILE_START = {
+  "CLAUDE.md": "# Rules for this project\n\n- \n",
+  "AGENTS.md": "# Rules for this project\n\n- \n",
+  ".claude/settings.json": JSON.stringify({ permissions: { allow: [], ask: [], deny: ["Read(./.env)"] }, hooks: {} }, null, 2) + "\n",
+};
+
+function fileDialog(name, content) {
+  const text = h("textarea", { spellcheck: false, value: content ?? FILE_START[name] });
+  openDialog(name, [field("Content", text)], "Save", async () => {
+    await invoke("save_file", { path: page, name, content: text.value });
+    await refresh();
   });
 }
 
-// ---------- views ----------
+function testDialog(server) {
+  const target = server.config.url ?? [server.config.command, ...(server.config.args ?? [])].join(" ");
+  openDialog(`Test ${server.name}`, [
+    h("p", {}, server.config.url
+      ? "Trovma contacts this address with your credentials:"
+      : "Trovma briefly starts this program on your computer, with your credentials:"),
+    h("p", { className: "mono" }, target),
+    h("p", { className: "muted" }, "Only do this with repos you trust."),
+  ], "Test", async () => {
+    const key = `${page}\n${server.name}`;
+    try { tests[key] = { ok: true, text: await invoke("test_server", { path: page, name: server.name }) }; }
+    catch (e) { tests[key] = { ok: false, text: message(e) }; }
+    render();
+  });
+}
 
-const row = (title, sub, ...rest) =>
-  h("div", { className: "row" }, h("div", {}, h("div", {}, title), sub ? h("div", { className: "muted" }, sub) : null), rest);
-const state = (cls, text) => h("span", { className: cls }, text);
-const rows = (items, empty) =>
-  items.length ? h("div", { className: "rows" }, items) : h("p", { className: "muted" }, empty);
+// ---------- project tabs ----------
 
-// Rust results arrive as {Ok: …} or {Err: …}.
-const view = (result, fn) => result.Err ? h("p", { className: "error" }, result.Err) : fn(result.Ok);
+function gitText(g) {
+  const parts = [g.changed ? `${g.changed} changed` : "No changes"];
+  if (!g.upstream) parts.push("not pushed yet");
+  if (g.ahead) parts.push(`${g.ahead} to push`);
+  if (g.behind) parts.push(`${g.behind} to pull`);
+  return parts.join(" · ");
+}
+
+const network = (path, op, done) => async () => {
+  await invoke("network", { path, op });
+  await refresh();
+  toast(done);
+};
 
 function secretState(c) {
   if (c.source === "keychain") return state("ok", "✓ In the keychain");
@@ -157,86 +300,245 @@ function secretState(c) {
   return c.required ? state("bad", "Missing") : state("muted", "Optional");
 }
 
+const INSTALL = { npx: "brew install node", node: "brew install node", uvx: "brew install uv", uv: "brew install uv", docker: "install Docker Desktop" };
+
 function serverState(s) {
   if (s.plaintext.length) return state("warn", `Plain text in the repo: ${s.plaintext.join(", ")}`);
-  if (!s.program_found) return state("bad", `${s.program} not found`);
+  if (!s.program_found) return state("bad", `${s.program} is missing${INSTALL[s.program] ? `: ${INSTALL[s.program]}` : ""}`);
   return state("ok", s.program ? `✓ ${s.program} found` : "✓ HTTP");
 }
 
-const credentialRows = (items) => rows(items.map((c) => row(c.name, null, secretState(c),
+const credentialRows = (items) => rows(items.map((c) => row(c.name, c.dotenv ? "from .env.example" : null, secretState(c),
   h("button", { onclick: () => secretDialog(c.name) }, c.source === "keychain" ? "Change" : "Add"),
   c.source === "keychain" ? h("button", {
     className: "danger",
     onclick: () => confirmDelete(`Delete ${c.name}?`, "The value is removed from your keychain.",
-      () => invoke("delete_secret", { path: current.path, name: c.name })),
-  }, "Delete") : null)), "No credentials needed. They appear here once an MCP server uses placeholders such as ${API_TOKEN}.");
+      () => invoke("delete_secret", { path: page, name: c.name })),
+  }, "Delete") : null)),
+  "No credentials needed. They appear here once an MCP server uses placeholders such as ${API_TOKEN} or there is an .env.example.");
 
-const TABS = {
-  "Overview": () => {
-    const keySelect = h("select", {
-      "aria-label": "SSH key",
-      onchange: async () => {
-        try { await invoke("set_ssh_key", { path: current.path, key: keySelect.value }); toast("SSH key saved"); }
-        catch (e) { toast(String(e)); }
-        await reload();
-      },
-    });
-    invoke("ssh_keys").then((keys) => {
-      const known = !current.ssh_key || keys.includes(current.ssh_key) ? keys : [current.ssh_key, ...keys];
-      keySelect.append(...(current.ssh_key ? [] : [h("option", { value: "", disabled: true }, "Git default")]),
-        ...known.map((k) => h("option", { value: k }, base(k))));
-      keySelect.value = current.ssh_key ?? "";
-    });
-    return h("div", {},
-      h("div", { className: "rows" }, row("SSH key", "Only applies to this repo", keySelect),
-        current.skills.Ok ? row("Skills", null, state("muted", String(current.skills.Ok.length))) : null),
-      h("h3", {}, "MCP servers"),
-      view(current.servers, (s) => rows(s.map((x) => row(x.name, null, serverState(x))), "No MCP servers yet.")),
-      h("h3", {}, "Credentials"), view(current.credentials, credentialRows));
-  },
-  "Skills": () => h("div", {},
-    h("div", { className: "bar" }, h("span", { className: "muted" }, "Stored in .claude/skills"),
-      h("button", { className: "primary", onclick: () => skillDialog() }, "New skill")),
-    view(current.skills, (skills) => rows(skills.map((s) => row(s.name, s.description,
-      h("button", { onclick: () => skillDialog(s) }, "Edit"),
+const skillRows = (path, skills, empty, editable = true) => rows(skills.map((s) => row(s.name, s.description,
+  editable ? h("button", { onclick: () => skillDialog(path, s) }, "Edit") : null,
+  page === "library" && editable ? null : button("To library", () => toLibrary("skill", path, s.name)),
+  editable ? h("button", {
+    className: "danger",
+    onclick: () => confirmDelete(`Delete skill ${s.name}?`, `The whole folder .claude/skills/${s.name} is removed.`,
+      () => invoke("delete_skill", { path, name: s.name })),
+  }, "Delete") : null)), empty);
+
+const serverRows = (path, servers, empty) => h("div", {}, servers.length ? h("div", { className: "rows" }, servers.map((s) => {
+  const result = tests[`${path}\n${s.name}`];
+  return h("div", { className: "item" },
+    row(s.name, s.config.url ?? [s.config.command, ...(s.config.args ?? [])].join(" "), serverState(s),
+      page === "library" ? null : h("button", { onclick: () => testDialog(s) }, "Test"),
+      h("button", { onclick: () => serverDialog(path, s) }, "Edit"),
+      page === "library" ? null : button("To library", () => toLibrary("server", path, s.name)),
       h("button", {
         className: "danger",
-        onclick: () => confirmDelete(`Delete skill ${s.name}?`, `The whole folder .claude/skills/${s.name} is removed.`,
-          () => invoke("delete_skill", { path: current.path, name: s.name })),
-      }, "Delete"))), "No skills in this repo yet."))),
-  "MCP servers": () => h("div", {},
-    h("div", { className: "bar" }, h("span", { className: "muted" }, "Stored in .mcp.json"),
-      h("button", { className: "primary", onclick: () => serverDialog() }, "New server")),
-    view(current.servers, (servers) => rows(servers.map((s) => row(s.name,
-      s.config.url ?? [s.config.command, ...(s.config.args ?? [])].join(" "), serverState(s),
-      h("button", { onclick: () => serverDialog(s) }, "Edit"),
-      h("button", {
-        className: "danger",
-        onclick: () => confirmDelete(`Delete MCP server ${s.name}?`, "The entry is removed from .mcp.json.",
-          () => invoke("delete_server", { path: current.path, name: s.name })),
-      }, "Delete"))), "No MCP servers in this repo yet."))),
-  "Credentials": () => view(current.credentials, credentialRows),
+        onclick: () => confirmDelete(`Delete MCP server ${s.name}?`,
+          "The entry is removed from .mcp.json, and from Codex and Cursor.", () => invoke("delete_server", { path, name: s.name })),
+      }, "Delete")),
+    result ? h("p", { className: `log ${result.ok ? "ok" : "bad"}` }, `${result.ok ? "✓" : "✗"} ${result.text}`) : null);
+})) : h("p", { className: "muted" }, empty));
+
+const TOOL_STATE = {
+  off: ["muted", "Not set up", "Set up"], stale: ["warn", "Outdated", "Sync"],
+  ok: ["ok", "✓ Up to date", null], error: ["bad", "Error", null],
 };
 
-function render() {
-  $("projects").replaceChildren(...list.map((path) => h("button", {
-    title: path, "aria-current": String(path === current?.path), onclick: act(() => show(path)),
-  }, base(path))));
-  if (!current) {
-    $("main").replaceChildren(h("div", { className: "empty" }, h("h2", {}, "No project yet"),
-      h("p", { className: "muted" }, "Clone a repo with one of your SSH keys or add an existing folder.")));
-    return;
-  }
-  $("main").replaceChildren(
-    h("header", {}, h("div", {}, h("h2", {}, base(current.path)), h("div", { className: "muted path" }, current.path)),
-      h("button", { className: "primary", onclick: act(() => invoke("start_claude", { path: current.path })) }, "Start Claude")),
+function overviewTab() {
+  const keySelect = h("select", { "aria-label": "SSH key" });
+  keySelect.onchange = async () => {
+    try { await invoke("set_ssh_key", { path: page, key: keySelect.value }); toast("SSH key saved"); }
+    catch (e) { toast(message(e)); }
+    await refresh();
+  };
+  const key = current.ssh_key;
+  invoke("ssh_keys").then((keys) => {
+    keySelect.append(...(key ? [] : [h("option", { value: "", disabled: true }, "Git default")]),
+      ...(key && !keys.includes(key) ? [key, ...keys] : keys).map((k) => h("option", { value: k }, base(k))));
+    keySelect.value = key ?? "";
+  });
+  const profile = (g) => select([...(g.profile ? [] : [["", "No profile"]]), ...overview.profiles.map((p) => [p.name, p.name])],
+    overview.profiles.some((p) => p.name === g.profile) ? g.profile : "", {
+      "aria-label": "Git profile",
+      onchange: async (e) => {
+        try { await invoke("set_profile", { path: page, name: e.target.value }); toast("Profile now applies to this repo"); }
+        catch (x) { toast(message(x)); }
+        await refresh();
+      },
+    });
+  const missing = current.credentials.Ok?.filter((c) => c.required && c.source === "missing") ?? [];
+  const broken = current.servers.Ok?.filter((s) => !s.program_found || s.plaintext.length) ?? [];
+  const stale = current.tools.filter((t) => t.state === "stale" || t.state === "error");
+  const todo = [
+    ...missing.map((c) => row(c.name, "Credential missing", h("button", { onclick: () => secretDialog(c.name) }, "Add"))),
+    ...broken.map((s) => row(s.name, "MCP server", serverState(s))),
+    ...["skills", "servers", "credentials"].filter((k) => current[k].Err).map((k) => row("Error", current[k].Err)).slice(0, 1),
+    ...stale.map((t) => row(t.label, t.state === "error" ? t.notes[0] : "Setup is outdated",
+      t.state === "stale" ? button("Sync", () => syncTool(t.key)) : null)),
+  ];
+  return h("div", {},
+    h3("Git"),
+    view(current.git, (g) => h("div", { className: "rows" },
+      row(g.branch, gitText(g),
+        button("Fetch", network(page, "fetch", "Fetched")),
+        button("Pull", network(page, "pull", "Up to date")),
+        button("Push", network(page, "push", "Pushed"))),
+      view(current.ai_changes, (c) => row("AI setup", c.length ? `${c.length} files changed` : "Everything committed",
+        c.length ? h("button", { onclick: () => commitDialog(c) }, "Commit") : null)),
+      row("Git profile", g.email ? `Commits as ${g.email}` : "No email set",
+        overview.profiles.length ? profile(g) : h("button", { onclick: act(() => profileDialog()) }, "Create profile")),
+      row("SSH key", "Only applies to this repo", keySelect))),
+    h3("To do"),
+    todo.length ? h("div", { className: "rows" }, todo) : h("p", { className: "ok" }, "✓ Everything is set up"),
+    h3("Project"),
+    h("div", { className: "rows" }, row("Save as template", "Skills, MCP servers and rules for new projects",
+      h("button", { onclick: templateDialog }, "Save")),
+      row("Remove from Trovma", "The folder stays as it is", h("button", {
+        onclick: () => openDialog("Remove project?", [h("p", {}, "Only the entry in Trovma goes away. Files and credentials stay.")],
+          "Remove", async () => { await invoke("forget", { path: page }); await go("home"); }),
+      }, "Remove"))));
+}
+
+function templateDialog() {
+  const name = input({ value: base(page) });
+  openDialog("Save as template", [field("Template name", name)], "Save", async () => {
+    await invoke("save_template", { path: page, name: name.value });
+    await refresh();
+    toast("Template saved");
+  });
+}
+
+async function syncTool(tool) {
+  const notes = await invoke("sync_tool", { path: page, tool });
+  await refresh();
+  toast(notes.length ? `Written, with notes:\n${notes.join("\n")}` : "Written");
+}
+
+const FILE_INFO = {
+  "CLAUDE.md": "Rules for Claude Code",
+  "AGENTS.md": "Rules for Codex and Cursor",
+  ".claude/settings.json": "Permissions and hooks for Claude Code",
+};
+
+const TABS = {
+  "Overview": overviewTab,
+  "Skills": () => h("div", {},
+    bar("Stored in .claude/skills", button("From library", () => importDialog("skill")),
+      button("New skill", () => skillDialog(page), "primary")),
+    view(current.skills, (s) => skillRows(page, s, "No skills in this repo yet."))),
+  "MCP servers": () => h("div", {},
+    bar("Stored in .mcp.json", button("From library", () => importDialog("server")),
+      button("New server", () => serverDialog(page), "primary")),
+    view(current.servers, (s) => serverRows(page, s, "No MCP servers in this repo yet."))),
+  "Credentials": () => h("div", {},
+    view(current.credentials, (c) => h("div", {},
+      c.some((x) => x.dotenv) ? bar("The repo only holds the names", h("button", {
+        onclick: () => openDialog("Write .env?", [h("p", {},
+          "The keychain values are then in plain text in .env on your disk. Other lines of the file are kept.")],
+        "Write", async () => toast(`${await invoke("write_env", { path: page })} values written to .env`)),
+      }, "Write .env")) : null,
+      credentialRows(c)))),
+  "Rules": () => h("div", {},
+    h("div", { className: "rows" }, Object.entries(FILE_INFO).map(([name, info]) => {
+      const file = current.files[name];
+      return "Err" in file ? row(name, file.Err)
+        : row(name, info, state(file.Ok == null ? "muted" : "ok", file.Ok == null ? "Does not exist" : "✓ Exists"),
+          h("button", { onclick: () => fileDialog(name, file.Ok) }, file.Ok == null ? "Create" : "Edit"));
+    })),
+    current.files["CLAUDE.md"].Ok != null && current.files["AGENTS.md"].Ok === null ? h("div", {}, h3("For all AI tools"),
+      h("div", { className: "rows" }, row("Share rules",
+        "Moves the content to AGENTS.md and includes it in CLAUDE.md, so all tools read the same rules.",
+        button("Share", async () => { await invoke("share_rules", { path: page }); await refresh(); })))) : null),
+  "AI tools": () => h("div", {},
+    h("p", { className: "muted" }, "You maintain skills and MCP servers once. Trovma writes them in the format of the other tools."),
+    h("div", { className: "rows" }, row("Claude Code", "Reads .mcp.json and .claude directly", state("ok", "✓ Up to date")),
+      current.tools.map((t) => {
+        const [cls, text, action] = TOOL_STATE[t.state];
+        return h("div", { className: "item" }, row(t.label, null, state(cls, text), action ? button(action, () => syncTool(t.key)) : null),
+          t.notes.length && t.state !== "off" ? h("p", { className: "log muted" }, t.notes.join("\n")) : null);
+      })),
+    h("p", { className: "muted" }, "Codex only reads a project's configuration once you have marked the project as trusted there.")),
+  "Security": () => h("div", {},
+    h("p", { className: "muted" }, "This is what the repo could trigger on your computer. Trovma only reads for this, it runs nothing. Scripts in skill folders and regular code are not checked."),
+    rows(current.findings.map((f) => h("div", { className: "row" }, h("div", {},
+      h("div", { className: "mono" }, f.text), h("div", { className: "muted" }, f.place)),
+      state(f.risky ? "warn" : "muted", f.risky ? "Review" : "Info"))), "Nothing found.")),
+};
+
+// ---------- pages ----------
+
+const PAGES = {
+  home: ["All projects", () => h("div", {},
+    h("header", {}, h("h2", {}, "All projects"), overview.projects.length ? button("Fetch all", async () => {
+      const results = await Promise.allSettled(overview.projects.map(([path]) => invoke("network", { path, op: "fetch" })));
+      await refresh();
+      const failed = overview.projects.filter((_, i) => results[i]?.status === "rejected").map(([path]) => base(path));
+      toast(failed.length ? `Not reachable: ${failed.join(", ")}` : "All projects fetched");
+    }) : null),
+    h("div", { className: "page" }, rows(overview.projects.map(([path, g]) => row(base(path),
+      g.Err ?? `${g.Ok.branch} · ${gitText(g.Ok)}${g.Ok.email ? ` · ${g.Ok.email}` : ""}`,
+      g.Ok?.behind ? button("Pull", network(path, "pull", "Up to date")) : null,
+      g.Ok?.ahead ? button("Push", network(path, "push", "Pushed")) : null,
+      button("Open", () => go(path)))),
+    "No project yet. Clone a repo, create one or add an existing folder.")))],
+  library: ["Library", () => h("div", {},
+    h("header", {}, h("h2", {}, "Library")),
+    h("div", { className: "page" },
+      bar("Skills for all your projects", button("New skill", () => skillDialog(places.library), "primary")),
+      skillRows(places.library, places.library_skills, "No skills collected yet."),
+      h3("MCP servers"),
+      bar("MCP servers for all your projects", button("New server", () => serverDialog(places.library), "primary")),
+      serverRows(places.library, places.library_servers, "No MCP servers collected yet."),
+      h3("Templates"),
+      rows(overview.templates.map((t) => row(t, null, h("button", {
+        className: "danger",
+        onclick: () => confirmDelete(`Delete template ${t}?`, "Projects created from it stay.", () => invoke("delete_template", { name: t })),
+      }, "Delete"))), "No templates yet. You can save one from a project's overview."),
+      h3(`Installed globally (${places.global_skills.length})`),
+      skillRows(places.home, places.global_skills, "No skills in ~/.claude/skills.", false),
+      h3(`Claude plugins (${places.plugins.length})`),
+      rows(places.plugins.map(([name, on]) => row(name, null, state(on ? "ok" : "muted", on ? "✓ Active" : "Off"))), "No plugins."))) ],
+  profiles: ["Git profiles", () => h("div", {},
+    h("header", {}, h("h2", {}, "Git profiles"), button("New profile", () => profileDialog(), "primary")),
+    h("div", { className: "page" },
+      h("p", { className: "muted" }, "A profile bundles SSH key, name and email, so you commit with the right address everywhere."),
+      rows(overview.profiles.map((p) => row(p.name, `${p.user} · ${p.email} · ${p.ssh_key ? base(p.ssh_key) : "Default key"}`,
+        button("Edit", () => profileDialog(p)),
+        h("button", {
+          className: "danger",
+          onclick: () => confirmDelete(`Delete profile ${p.name}?`, "Projects keep their key, name and email.", () => invoke("delete_profile", { name: p.name })),
+        }, "Delete"))), "No profile yet.")))],
+};
+
+function projectPage() {
+  const risky = current.findings.filter((f) => f.risky).length;
+  return h("div", {},
+    h("header", {}, h("div", {}, h("h2", {}, base(page)), h("div", { className: "muted path" }, page)),
+      h("div", { className: "group" },
+        button("Cursor", () => invoke("start_tool", { path: page, tool: "cursor" })),
+        button("Codex", () => invoke("start_tool", { path: page, tool: "codex" })),
+        button("Start Claude", () => invoke("start_tool", { path: page, tool: "claude" }), "primary"))),
     h("div", { role: "tablist" }, Object.keys(TABS).map((name) => h("button", {
       role: "tab", "aria-selected": String(name === tab), onclick: () => { tab = name; render(); },
-    }, name))),
+    }, name === "Security" && risky ? `${name} (${risky})` : name))),
     h("section", { role: "tabpanel", "aria-label": tab }, TABS[tab]()));
 }
 
+function render() {
+  const link = (target, label, title) => h("button", {
+    title, "aria-current": String(target === page), onclick: act(() => go(target)),
+  }, label);
+  $("pages").replaceChildren(...Object.entries(PAGES).map(([key, [label]]) => link(key, label, label)));
+  $("projects").replaceChildren(...overview.projects.map(([path]) => link(path, base(path), path)));
+  const top = $("main").scrollTop;
+  $("main").replaceChildren(current ? projectPage() : PAGES[page][1]());
+  $("main").scrollTop = top;
+}
+
 $("clone").onclick = act(cloneDialog);
+$("create").onclick = act(createDialog);
 $("add").onclick = act(addFolder);
-window.addEventListener("focus", () => { if (current && !$("dialog").open) reload(); });
-refreshList().catch((e) => { render(); toast(String(e)); });
+window.addEventListener("focus", () => { if (!$("dialog").open) refresh(true).catch((e) => toast(message(e))); });
+refresh().catch((e) => { render(); toast(message(e)); });
