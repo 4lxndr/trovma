@@ -33,12 +33,10 @@ aside {
   display: flex; flex-direction: column; gap: 8px; padding: 18px 12px; min-height: 0;
   background: var(--side); border-right: 1px solid var(--line);
 }
-aside h1 { margin: 0 8px 4px; font-size: 13px; font-weight: 600; color: var(--muted); }
 .logo { height: 40px; margin: 0 8px 10px; align-self: flex-start; }
 .logo img { display: block; height: 100%; }
 nav { padding: 2px; }
-#projects { flex: 1; overflow: auto; }
-#pages { margin-bottom: 10px; }
+#pages { flex: 1; overflow: auto; }
 nav button {
   display: block; width: 100%; margin-bottom: 2px; padding: 7px 10px; text-align: left;
   border-color: transparent; background: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;

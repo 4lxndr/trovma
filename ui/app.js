@@ -930,11 +930,10 @@ function projectPage() {
 }
 
 function render() {
-  const link = (target, label, title) => h("button", {
-    title, "aria-current": String(target === page), onclick: act(() => go(target)),
-  }, label);
-  $("pages").replaceChildren(...Object.entries(PAGES).map(([key, [label]]) => link(key, key === "account" && waiting ? `${label} (${waiting})` : label, label)));
-  $("projects").replaceChildren(...overview.projects.map(([path]) => link(path, label(path), path)));
+  const open = current ? "home" : page; // a project belongs to the list
+  $("pages").replaceChildren(...Object.entries(PAGES).map(([key, [label]]) => h("button", {
+    "aria-current": String(key === open), onclick: act(() => go(key)),
+  }, key === "account" && waiting ? `${label} (${waiting})` : label)));
   const top = $("main").scrollTop;
   $("main").replaceChildren(current ? projectPage() : PAGES[page][1]());
   $("main").scrollTop = top;
