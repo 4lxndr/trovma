@@ -5,7 +5,7 @@
   "build": { "frontendDist": "./ui" },
   "app": {
     "withGlobalTauri": true,
-    "windows": [{ "title": "Trovma", "width": 1080, "height": 720, "minWidth": 760, "minHeight": 480 }],
+    "windows": [{ "title": "Trovma", "width": 1080, "height": 720, "minWidth": 860, "minHeight": 480 }],
     "security": { "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost" }
   },
   "bundle": { "icon": ["icons/icon.png"] }
