@@ -1,0 +1,281 @@
+use crate::project::{self, Res, err, sh_quote};
+use crate::{check, git, library, secrets, sync};
+use serde::Serialize;
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
+use std::{env, fs, thread};
+use tauri_plugin_dialog::DialogExt;
+
+pub fn run() -> Res<()> {
+    if !std::io::stdin().is_terminal() {
+        load_shell_path();
+    }
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .invoke_handler(tauri::generate_handler![
+            overview, places, ssh_keys, pick_folder, clone, add, forget, create, load, set_ssh_key, set_profile,
+            save_profile, delete_profile, network, commit_ai, save_skill, delete_skill, save_server, delete_server,
+            copy_item, save_template, delete_template, save_file, share_rules, set_secret, delete_secret, write_env,
+            sync_tool, test_server, start_tool
+        ])
+        .run(tauri::generate_context!())
+        .map_err(err)
+}
+
+/// Apps opened from Finder get a short PATH without npx, claude and friends.
+fn load_shell_path() {
+    let shell = env::var("SHELL").unwrap_or("/bin/sh".into());
+    let (send, receive) = mpsc::channel();
+    thread::spawn(move || {
+        let out = Command::new(shell).args(["-ilc", "printf '\n%s' \"$PATH\""]).stdin(Stdio::null()).output();
+        let _ = send.send(out);
+    });
+    // a slow shell profile must not block the window
+    let Ok(Ok(out)) = receive.recv_timeout(Duration::from_secs(5)) else { return };
+    if let Some(path) = String::from_utf8_lossy(&out.stdout).lines().last().filter(|p| p.contains('/')) {
+        // SAFETY: the helper thread has finished and the app has not started others yet
+        unsafe { env::set_var("PATH", path) };
+    }
+}
+
+#[derive(Serialize)]
+struct Overview {
+    projects: Vec<(PathBuf, Res<git::State>)>,
+    profiles: Vec<git::Profile>,
+    templates: Vec<String>,
+}
+
+#[tauri::command(async)]
+fn overview() -> Res<Overview> {
+    Ok(Overview {
+        projects: project::projects()?.into_iter().map(|p| (p.clone(), git::state(&p))).collect(),
+        profiles: git::profiles()?,
+        templates: library::templates()?,
+    })
+}
+
+#[derive(Serialize)]
+struct Places {
+    library: PathBuf,
+    home: PathBuf,
+    library_skills: Vec<project::Skill>,
+    library_servers: Vec<project::Server>,
+    global_skills: Vec<project::Skill>,
+    plugins: Vec<(String, bool)>,
+}
+
+#[tauri::command(async)]
+fn places() -> Res<Places> {
+    let library = library::root()?;
+    let home = dirs::home_dir().ok_or("No home folder")?;
+    Ok(Places {
+        library_skills: project::skills(&library)?,
+        library_servers: project::servers(&library)?,
+        global_skills: project::skills(&home)?,
+        plugins: library::plugins()?,
+        library,
+        home,
+    })
+}
+
+#[derive(Serialize)]
+struct Project {
+    path: PathBuf,
+    ssh_key: Option<String>,
+    git: Res<git::State>,
+    ai_changes: Res<Vec<git::Change>>,
+    skills: Res<Vec<project::Skill>>,
+    servers: Res<Vec<project::Server>>,
+    credentials: Res<Vec<secrets::Credential>>,
+    tools: Vec<sync::Tool>,
+    findings: Vec<check::Finding>,
+    files: BTreeMap<&'static str, Res<Option<String>>>,
+}
+
+#[tauri::command(async)]
+fn load(path: PathBuf) -> Project {
+    Project {
+        ssh_key: project::ssh_key(&path),
+        git: git::state(&path),
+        ai_changes: git::ai_changes(&path),
+        skills: project::skills(&path),
+        servers: project::servers(&path),
+        credentials: secrets::list(&path),
+        tools: sync::status(&path),
+        findings: check::scan(&path),
+        files: project::EDITABLE.map(|f| (f, project::read_file(&path, f))).into(),
+        path,
+    }
+}
+
+#[tauri::command(async)]
+fn ssh_keys() -> Vec<String> {
+    project::ssh_keys()
+}
+
+#[tauri::command(async)]
+fn pick_folder(app: tauri::AppHandle) -> Option<PathBuf> {
+    app.dialog().file().blocking_pick_folder()?.into_path().ok()
+}
+
+/// `profile` wins over `key`.
+#[tauri::command(async)]
+fn clone(url: String, parent: PathBuf, key: String, profile: String) -> Res<PathBuf> {
+    let profile = if profile.is_empty() { None } else { Some(git::profile(&profile)?) };
+    let key = profile.as_ref().map_or(key, |p| p.ssh_key.clone());
+    let root = project::clone(&url, &parent.join(crate::default_dest(&url)), &key, false)?;
+    if let Some(p) = profile {
+        git::apply(&root, &p)?;
+    }
+    project::register(&root)?;
+    Ok(root)
+}
+
+#[tauri::command(async)]
+fn add(path: PathBuf) -> Res<PathBuf> {
+    let root = project::root_of(&path)?;
+    project::register(&root)?;
+    Ok(root)
+}
+
+#[tauri::command(async)]
+fn forget(path: PathBuf) -> Res<()> {
+    project::unregister(&path)
+}
+
+#[tauri::command(async)]
+fn create(parent: PathBuf, name: String, template: String, profile: String) -> Res<PathBuf> {
+    library::create(&parent, &name, &template, &profile)
+}
+
+#[tauri::command(async)]
+fn set_ssh_key(path: PathBuf, key: String) -> Res<()> {
+    git::set_key(&path, &key)
+}
+
+#[tauri::command(async)]
+fn set_profile(path: PathBuf, name: String) -> Res<()> {
+    git::apply(&path, &git::profile(&name)?)
+}
+
+#[tauri::command(async)]
+fn save_profile(profile: git::Profile) -> Res<()> {
+    git::save_profile(profile)
+}
+
+#[tauri::command(async)]
+fn delete_profile(name: String) -> Res<()> {
+    git::delete_profile(&name)
+}
+
+#[tauri::command(async)]
+fn network(path: PathBuf, op: String) -> Res<()> {
+    git::network(&path, &op)
+}
+
+#[tauri::command(async)]
+fn commit_ai(path: PathBuf, message: String) -> Res<()> {
+    git::commit_ai(&path, &message)
+}
+
+#[tauri::command(async)]
+fn save_skill(path: PathBuf, name: String, content: String, create: bool) -> Res<()> {
+    project::save_skill(&path, &name, &content, create)
+}
+
+#[tauri::command(async)]
+fn delete_skill(path: PathBuf, name: String) -> Res<()> {
+    project::delete_skill(&path, &name)
+}
+
+#[tauri::command(async)]
+fn save_server(path: PathBuf, name: String, config: Value, create: bool) -> Res<()> {
+    project::save_server(&path, &name, config, create)
+}
+
+#[tauri::command(async)]
+fn delete_server(path: PathBuf, name: String) -> Res<()> {
+    project::delete_server(&path, &name)?;
+    sync::remove_server(&path, &name)
+}
+
+#[tauri::command(async)]
+fn copy_item(kind: String, from: PathBuf, to: PathBuf, name: String) -> Res<()> {
+    match kind.as_str() {
+        "skill" => library::copy_skill(&from, &to, &name),
+        _ => library::copy_server(&from, &to, &name),
+    }
+}
+
+#[tauri::command(async)]
+fn save_template(path: PathBuf, name: String) -> Res<()> {
+    library::save_template(&path, &name)
+}
+
+#[tauri::command(async)]
+fn delete_template(name: String) -> Res<()> {
+    library::delete_template(&name)
+}
+
+#[tauri::command(async)]
+fn save_file(path: PathBuf, name: String, content: String) -> Res<()> {
+    project::save_file(&path, &name, &content)
+}
+
+#[tauri::command(async)]
+fn share_rules(path: PathBuf) -> Res<()> {
+    project::share_rules(&path)
+}
+
+#[tauri::command(async)]
+fn set_secret(path: PathBuf, name: String, value: String) -> Res<()> {
+    secrets::set(&path, &name, &value)
+}
+
+#[tauri::command(async)]
+fn delete_secret(path: PathBuf, name: String) -> Res<()> {
+    secrets::delete(&path, &name)
+}
+
+#[tauri::command(async)]
+fn write_env(path: PathBuf) -> Res<usize> {
+    secrets::write_env(&path)
+}
+
+#[tauri::command(async)]
+fn sync_tool(path: PathBuf, tool: String) -> Res<Vec<String>> {
+    sync::apply(&path, &tool)
+}
+
+#[tauri::command(async)]
+fn test_server(path: PathBuf, name: String) -> Res<String> {
+    check::test_server(&path, &name)
+}
+
+/// Terminal runs `trovma <tool>`, so the script holds no secret.
+// shortcut: macOS only, add the terminal launch for Linux and Windows with their ports
+#[tauri::command(async)]
+fn start_tool(path: PathBuf, tool: String) -> Res<()> {
+    if !crate::TOOLS.iter().any(|t| t.0 == tool) {
+        return Err(format!("Unknown tool: {tool}"));
+    }
+    let exe = env::current_exe().map_err(err)?;
+    let script = env::temp_dir().join(format!("trovma-{}.command", uuid::Uuid::new_v4()));
+    let quote = |p: &Path| sh_quote(&p.display().to_string());
+    // a login shell, so the tools from the user's PATH are found
+    let run = format!("cd {} && exec {} {tool}", quote(&path), quote(&exe));
+    let text = format!("#!/bin/sh\nrm -- \"$0\"\nexec \"${{SHELL:-/bin/sh}}\" -ilc {}\n", sh_quote(&run));
+    fs::write(&script, text).map_err(err)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).map_err(err)?;
+    }
+    let status = Command::new("open").args(["-a", "Terminal"]).arg(&script).status();
+    if status.map_err(err)?.success() { Ok(()) } else { Err("Terminal does not start".into()) }
+}
