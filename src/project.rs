@@ -362,7 +362,27 @@ pub fn command(program: &str) -> Command {
         cmd
     }
     #[cfg(not(windows))]
-    Command::new(program)
+    {
+        let mut cmd = Command::new(program);
+        // an AppImage points these at its own libraries, which break the system's curl, git and others
+        if let Some(dir) = env::var("APPDIR").ok().filter(|d| d.starts_with('/')) {
+            for (key, value) in env::vars_os() {
+                let Some(value) = value.to_str().filter(|v| v.contains(&dir)) else { continue };
+                match without_dir(value, &dir) {
+                    Some(rest) => cmd.env(key, rest),
+                    None => cmd.env_remove(key),
+                };
+            }
+        }
+        cmd
+    }
+}
+
+/// Drops the entries below `dir` from a list such as PATH. None if nothing is left.
+#[cfg(not(windows))]
+fn without_dir(list: &str, dir: &str) -> Option<String> {
+    let rest: Vec<&str> = list.split(':').filter(|e| !e.is_empty() && !Path::new(e).starts_with(dir)).collect();
+    (!rest.is_empty()).then(|| rest.join(":"))
 }
 
 /// Uses the system's curl and passes `lines` on stdin, so tokens stay out of the process list.
@@ -505,6 +525,15 @@ pub mod tests {
         fs::create_dir_all(&dir).unwrap();
         git(&dir, &["init", "-q"]).unwrap();
         Tmp(dir.canonicalize().unwrap())
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn appimage_paths_are_dropped() {
+        let dir = "/tmp/.mount_TrovmaX";
+        assert_eq!(without_dir("/tmp/.mount_TrovmaX/usr/lib/:/tmp/.mount_TrovmaX/lib:", dir), None);
+        assert_eq!(without_dir("/tmp/.mount_TrovmaX/usr/bin:/usr/bin:/bin", dir).as_deref(), Some("/usr/bin:/bin"));
+        assert_eq!(without_dir("/tmp/.mount_TrovmaXY/bin", dir).as_deref(), Some("/tmp/.mount_TrovmaXY/bin"));
     }
 
     #[test]

@@ -55,7 +55,7 @@ fn load_shell_path() {
     let shell = env::var("SHELL").unwrap_or("/bin/sh".into());
     let (send, receive) = mpsc::channel();
     thread::spawn(move || {
-        let out = Command::new(shell).args(["-ilc", "printf '\n%s' \"$PATH\""]).stdin(Stdio::null()).output();
+        let out = project::command(&shell).args(["-ilc", "printf '\n%s' \"$PATH\""]).stdin(Stdio::null()).output();
         let _ = send.send(out);
     });
     // a slow shell profile must not block the window
@@ -464,7 +464,7 @@ fn in_terminal(path: &Path, args: &[&str]) -> Res<()> {
         return if status.map_err(err)?.success() { Ok(()) } else { Err("Terminal does not start".into()) };
     }
     let terminals = [("x-terminal-emulator", "-e"), ("gnome-terminal", "--"), ("konsole", "-e"), ("xterm", "-e")];
-    if terminals.iter().any(|(name, option)| Command::new(name).arg(option).arg(&script).spawn().is_ok()) {
+    if terminals.iter().any(|(name, option)| project::command(name).arg(option).arg(&script).spawn().is_ok()) {
         return Ok(());
     }
     let _ = fs::remove_file(&script);
