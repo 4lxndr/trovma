@@ -1,4 +1,4 @@
-# A tag such as v0.2.0 builds all systems and prepares a draft release. Publishing it starts the updates.
+# A tag such as v0.2.0 builds all systems and publishes the release once every build has passed. That starts the updates.
 name: Release
 on:
   push:
@@ -64,6 +64,6 @@ jobs:
       - run: node scripts/manifest.mjs out "${GITHUB_REF_NAME#v}" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases"
       - run: |
           rm out/*.sig
-          gh release create "$GITHUB_REF_NAME" out/* --draft --generate-notes --verify-tag
+          gh release create "$GITHUB_REF_NAME" out/* --generate-notes --verify-tag
         env:
           GH_TOKEN: ${{ github.token }}
