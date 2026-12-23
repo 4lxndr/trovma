@@ -1,4 +1,4 @@
-use crate::project::{self, Res, err, sh_quote};
+use crate::project::{self, Res, err};
 use crate::{check, connections, git, library, secrets, sync};
 use serde::Serialize;
 use serde_json::Value;
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
-use std::{env, fs, thread};
+use std::{env, thread};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_updater::{Error, Update, UpdaterExt};
 
@@ -414,6 +414,8 @@ fn in_terminal(path: &Path, args: &[&str]) -> Res<()> {
 /// Opens a terminal that runs `trovma <args>`, so the script holds no secret.
 #[cfg(unix)]
 fn in_terminal(path: &Path, args: &[&str]) -> Res<()> {
+    use crate::project::sh_quote;
+    use std::fs;
     use std::os::unix::fs::PermissionsExt;
     // inside an AppImage the binary's own path is gone once the window closes
     let exe = env::var_os("APPIMAGE").map(PathBuf::from).map_or_else(env::current_exe, Ok).map_err(err)?;
@@ -439,6 +441,7 @@ fn in_terminal(path: &Path, args: &[&str]) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use serde_json::json;
 
     #[test]
