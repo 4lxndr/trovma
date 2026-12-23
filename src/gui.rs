@@ -1,5 +1,5 @@
 use crate::project::{self, Res, err};
-use crate::{check, connections, git, library, secrets, sync};
+use crate::{account, check, connections, git, library, secrets, sync};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -26,7 +26,8 @@ pub fn run() -> Res<()> {
             save_profile, delete_profile, network, commit_ai, save_skill, delete_skill, save_server, delete_server,
             copy_item, save_template, delete_template, save_file, share_rules, set_secret, delete_secret, write_env,
             sync_tool, test_server, start_tool, existing_servers, save_mcp_profile, delete_mcp_profile, choose_mcp,
-            login_connection, assign, version, check_update, install_update
+            login_connection, assign, account_status, account_connect, account_poll, account_disconnect, account_changes,
+            account_sync, version, check_update, install_update
         ])
         .run(tauri::generate_context!())
         .map_err(err)
@@ -352,6 +353,38 @@ fn assign(paths: Vec<PathBuf>, git_profile: Option<String>, mcp_profile: Option<
     let failed: Vec<String> =
         paths.iter().filter_map(|p| one(p).err().map(|e| format!("{}: {e}", p.display()))).collect();
     if failed.is_empty() { Ok(()) } else { Err(format!("Not assigned:\n{}", failed.join("\n"))) }
+}
+
+#[tauri::command(async)]
+fn account_status() -> Res<account::Status> {
+    account::status()
+}
+
+/// Opens the browser and returns the code it shows.
+#[tauri::command(async)]
+fn account_connect() -> Res<String> {
+    account::connect()
+}
+
+/// True once the browser has approved the device.
+#[tauri::command(async)]
+fn account_poll() -> Res<bool> {
+    account::poll()
+}
+
+#[tauri::command(async)]
+fn account_disconnect() -> Res<()> {
+    account::disconnect()
+}
+
+#[tauri::command(async)]
+fn account_changes() -> Res<account::Changes> {
+    account::changes()
+}
+
+#[tauri::command(async)]
+fn account_sync(choices: Vec<account::Pick>) -> Res<Vec<String>> {
+    account::sync(choices)
 }
 
 #[tauri::command]

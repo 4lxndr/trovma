@@ -25,6 +25,9 @@ let tab = "Overview";
 let overview = { projects: [], profiles: [], templates: [], mcp: { servers: [], logins: [], credentials: [], profiles: [] } };
 let current = null; // result of `load`
 let places = null;
+let account = null; // { server, login, list, skipped, error }
+let waiting = 0; // changes in the account or here, for the menu
+let connecting = null; // code while the browser is asked
 const tests = {}; // `${path}\n${server}` → { ok, text }
 
 // ---------- helpers ----------
@@ -135,6 +138,7 @@ async function refresh(quiet = false) {
     invoke("overview"),
     wanted === "library" ? invoke("places") : null,
     wanted in PAGES ? null : invoke("load", { path: wanted }),
+    wanted === "account" ? readAccount() : null,
   ]);
   if (wanted !== page) return; // the user moved on meanwhile
   const next = JSON.stringify([wanted, data]);
@@ -143,6 +147,7 @@ async function refresh(quiet = false) {
   overview = data[0];
   places = data[1];
   current = data[2];
+  if (data[3]) account = data[3];
   loaded = wanted;
   render();
 }
@@ -755,6 +760,88 @@ const projectRows = (projects) => rows(projects.map(([path, g]) => row(label(pat
   button("Open", () => go(path)))),
 "No project yet. Clone a repo, create one or add an existing folder.");
 
+// ---------- account ----------
+
+async function readAccount() {
+  const status = await invoke("account_status");
+  if (!status.login) { waiting = 0; return status; }
+  try {
+    const changes = await invoke("account_changes");
+    waiting = changes.list.length;
+    return { ...status, ...changes };
+  } catch (e) { return { ...status, error: message(e) }; }
+}
+
+const KIND = { git_profile: "Git profile", mcp_server: "MCP connection", mcp_profile: "MCP profile", assignment: "Project" };
+
+function describe(kind, v) {
+  if (v === null) return "Deleted";
+  if (kind === "git_profile") return `${v.user} · ${v.email} · ${v.ssh_key || "Default key"}`;
+  if (kind === "mcp_server") return JSON.stringify(v); // everything that would run or be contacted
+  if (kind === "mcp_profile") return `${v.connections.join(", ") || "No connections"}${v.only ? " · only these" : ""}`;
+  return [`Git: ${v.git ?? "none"}`, `MCP: ${v.mcp ?? "none"}`, v.extra.length && `Extra: ${v.extra.join(", ")}`].filter(Boolean).join(" · ");
+}
+
+function accountPage() {
+  if (!account.login) {
+    return h("div", { className: "page" },
+      h("p", {}, "Keep profiles, MCP connections and project assignments in an account, use them on every computer and edit them on the website."),
+      h("p", { className: "muted" }, "Tokens and private SSH keys stay on this computer. Your account learns names, emails, repository addresses and the configuration of your connections."),
+      connecting
+        ? h("div", {}, h("p", {}, "Compare this code with the one in your browser and confirm it there:"), h("p", { className: "code" }, connecting),
+          h("button", { onclick: () => { connecting = null; render(); } }, "Cancel"))
+        : button("Connect", connectAccount, "primary"));
+  }
+  const picks = [];
+  const group = (way, title, hint, control) => {
+    const list = (account.list ?? []).filter((c) => c.way === way);
+    return list.length ? [h3(`${title} (${list.length})`), hint ? h("p", { className: "muted" }, hint) : null, h("div", { className: "rows" }, list.map((c) => {
+      const el = control(c);
+      picks.push([c, el]);
+      return h("div", { className: "row" }, h("div", {}, h("div", {}, c.key), h("div", { className: "muted" }, KIND[c.kind], way === "pull" ? ` · changed by ${c.by}` : null),
+        way === "conflict" ? [h("div", { className: "mono" }, `Here: ${describe(c.kind, c.mine)}`), h("div", { className: "mono" }, `Account (${c.by}): ${describe(c.kind, c.theirs)}`)]
+          : h("div", { className: "mono" }, describe(c.kind, way === "pull" ? c.theirs : c.mine))), el);
+    }))] : null;
+  };
+  const tick = (checked) => (c) => h("input", { type: "checkbox", checked: checked(c), ariaLabel: `Sync ${c.key}` });
+  const groups = [
+    group("conflict", "Changed on both sides", "Choose which version should stay. Undecided entries are left alone.",
+      (c) => select([["", "Decide later"], ["mine", "Keep mine"], ["theirs", "Use account"]], "", { ariaLabel: `Version of ${c.key}` })),
+    group("pull", "From your account", "An MCP connection can start programs and receives your tokens. Read it before you tick it.", tick((c) => c.kind !== "mcp_server")),
+    group("push", "From this computer", null, tick(() => true)),
+  ];
+  const sync = async () => {
+    const choices = picks.filter(([, el]) => (el.type === "checkbox" ? el.checked : el.value))
+      .map(([c, el]) => ({ kind: c.kind, key: c.key, version: c.version, theirs: el.type === "checkbox" ? c.way === "pull" : el.value === "theirs" }));
+    if (!choices.length) throw "Please select at least one entry.";
+    const problems = await invoke("account_sync", { choices });
+    await refresh();
+    toast(problems.length ? `Not synced:\n${problems.join("\n")}` : `${choices.length} synced`);
+  };
+  return h("div", { className: "page" },
+    bar(`Connected as ${account.login}`, button("Check again", refresh), button("Disconnect", async () => { await invoke("account_disconnect"); await refresh(); }, "danger")),
+    account.error ? h("p", { className: "error" }, account.error) : null,
+    account.list && !account.list.length ? h("p", { className: "ok" }, "✓ This computer and your account are the same") : null,
+    groups, picks.length ? h("div", { className: "actions page" }, button("Sync", sync, "primary")) : null,
+    account.skipped?.length ? [h3("Not synced"), rows(account.skipped.map(([key, why]) => row(key, why)))] : null);
+}
+
+async function connectAccount() {
+  const code = connecting = await invoke("account_connect");
+  render();
+  // in the background, so the page stays usable
+  (async () => {
+    while (connecting === code) {
+      await new Promise((r) => setTimeout(r, 2000));
+      if (connecting !== code) return;
+      if (await window.__TAURI__.core.invoke("account_poll")) {
+        connecting = null;
+        await go("account");
+      }
+    }
+  })().catch((e) => { if (connecting === code) { connecting = null; render(); } toast(message(e)); });
+}
+
 const openFolders = new Set();
 
 function folderGroup([folder, projects]) {
@@ -825,6 +912,7 @@ const PAGES = {
           className: "danger",
           onclick: () => confirmDelete(`Delete profile ${p.name}?`, "Projects keep their key, name and email.", () => invoke("delete_profile", { name: p.name })),
         }, "Delete"))), "No profile yet.")))],
+  account: ["Account", () => h("div", {}, h("header", {}, h("h2", {}, "Account")), accountPage())],
 };
 
 function projectPage() {
@@ -845,7 +933,7 @@ function render() {
   const link = (target, label, title) => h("button", {
     title, "aria-current": String(target === page), onclick: act(() => go(target)),
   }, label);
-  $("pages").replaceChildren(...Object.entries(PAGES).map(([key, [label]]) => link(key, label, label)));
+  $("pages").replaceChildren(...Object.entries(PAGES).map(([key, [label]]) => link(key, key === "account" && waiting ? `${label} (${waiting})` : label, label)));
   $("projects").replaceChildren(...overview.projects.map(([path]) => link(path, label(path), path)));
   const top = $("main").scrollTop;
   $("main").replaceChildren(current ? projectPage() : PAGES[page][1]());
@@ -857,7 +945,8 @@ $("create").onclick = act(createDialog);
 $("add").onclick = act(addFolder);
 window.addEventListener("focus", () => { if (!$("dialog").open) refresh(true).catch((e) => toast(message(e))); });
 $("main").append(loader("Trovma is checking your projects …"));
-refresh().catch((e) => { render(); toast(message(e)); });
+refresh().catch((e) => { render(); toast(message(e)); })
+  .then(readAccount).then((found) => { if (waiting && page !== "account") { account = found; render(); } }).catch(() => {}); // offline
 
 // ---------- updates ----------
 

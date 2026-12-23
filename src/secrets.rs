@@ -18,7 +18,7 @@ fn service(id: &str) -> String {
     format!("trovma:{id}")
 }
 
-fn entry(id: &str, name: &str) -> Res<Entry> {
+pub fn entry(id: &str, name: &str) -> Res<Entry> {
     Entry::new(&service(id), name).map_err(|e| e.to_string())
 }
 

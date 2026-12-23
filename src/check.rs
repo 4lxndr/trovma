@@ -1,5 +1,5 @@
 //! Starts an MCP server on request, and lists what a repo could execute.
-use crate::project::{self, Res, err, expand, map_strings};
+use crate::project::{self, Res, expand, map_strings};
 use crate::secrets;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -101,7 +101,6 @@ fn test_stdio(root: &Path, config: &Value, secrets: &[(String, String)]) -> Res<
     }
 }
 
-/// Uses the system's curl and passes everything on stdin, so tokens stay out of the process list.
 fn test_http(config: &Value) -> Res<String> {
     if config["type"] == "sse" || config["type"] == "ws" {
         return Err("Trovma cannot test this connection type yet".into());
@@ -115,22 +114,7 @@ fn test_http(config: &Value) -> Res<String> {
     for (key, v) in config["headers"].as_object().into_iter().flatten() {
         lines.push(("header", format!("{key}: {}", v.as_str().unwrap_or_default())));
     }
-    let mut input = String::from("proto = \"=http,https\"\n");
-    for (key, v) in lines {
-        if v.contains(['\n', '\r']) {
-            return Err("A value contains a line break".into());
-        }
-        input += &format!("{key} = \"{}\"\n", v.replace('\\', r"\\").replace('"', "\\\""));
-    }
-    let mut child = project::command("curl")
-        .args(["-q", "-sS", "-m", "15", "-o", if cfg!(windows) { "NUL" } else { "/dev/null" }, "-w", "%{http_code}", "-K", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("curl does not start: {e}"))?;
-    child.stdin.take().unwrap().write_all(input.as_bytes()).map_err(err)?;
-    let out = child.wait_with_output().map_err(err)?;
+    let out = project::curl(&["-o", if cfg!(windows) { "NUL" } else { "/dev/null" }, "-w", "%{http_code}"], &lines)?;
     match String::from_utf8_lossy(&out.stdout).trim() {
         "200" | "202" => Ok("Responds, access works".into()),
         "401" | "403" => Err("Access denied: check the token or sign in from the AI tool".into()),

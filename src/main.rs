@@ -1,3 +1,4 @@
+mod account;
 mod check;
 mod connections;
 mod git;
@@ -8,7 +9,7 @@ mod secrets;
 mod sync;
 
 use project::Res;
-use std::io::{IsTerminal, stdin};
+use std::io::{IsTerminal, Write, stdin};
 use std::path::{Path, PathBuf};
 use std::process::exit;
 use std::env;
@@ -28,6 +29,7 @@ const HELP: &str = "Trovma: set up Git, AI tools and credentials per project
   trovma mcp login <connection>                 Sign in to a connection
   trovma env                                    Fill .env from the keychain
   trovma sync <codex|cursor>                    Write the setup for another AI tool
+  trovma account [connect|sync]                 Share profiles and assignments between your computers
   trovma commit [message]                        Commit only the AI setup
   trovma <claude|codex|cursor> [arguments]      Start the AI tool with the credentials";
 
@@ -53,6 +55,9 @@ fn main() {
         ["mcp", "login", name] => connections::login(name),
         ["env"] => here().and_then(|r| secrets::write_env(&r)).map(|n| println!("{n} values written to .env")),
         ["sync", tool] => here().and_then(|r| sync::apply(&r, tool)).map(|notes| notes.iter().for_each(|n| println!("! {n}"))),
+        ["account"] => cli_account().map(drop),
+        ["account", "connect"] => cli_connect(),
+        ["account", "sync"] => cli_account_sync(),
         ["commit"] => here().and_then(|r| git::commit_ai(&r, "Update AI setup")),
         ["commit", message] => here().and_then(|r| git::commit_ai(&r, message)),
         [tool, ref rest @ ..] if TOOLS.iter().any(|t| t.0 == tool) => cli_tool(tool, rest),
@@ -135,6 +140,53 @@ fn cli_mcp() -> Res<()> {
         println!("Active here {}", if choice.active.is_empty() { "none".into() } else { choice.active.join(", ") });
     }
     Ok(())
+}
+
+fn cli_connect() -> Res<()> {
+    println!("Confirm this code in your browser: {}", account::connect()?);
+    while !account::poll()? {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+    println!("Connected");
+    Ok(())
+}
+
+/// Shows what differs between this computer and the account.
+fn cli_account() -> Res<Vec<account::Change>> {
+    let status = account::status()?;
+    println!("{} as {}", status.server, status.login.ok_or("Not connected yet: trovma account connect")?);
+    let changes = account::changes()?;
+    let show = |v: &serde_json::Value| if v.is_null() { "deleted".into() } else { v.to_string() };
+    for c in &changes.list {
+        let what = match c.way {
+            "push" => format!("→ account  {}", show(&c.mine)),
+            "pull" => format!("← account  {}", show(&c.theirs)),
+            _ => format!("! both changed, decide in the window\n    here     {}\n    account  {}", show(&c.mine), show(&c.theirs)),
+        };
+        println!("  {} {}\n    {}", c.kind, c.key, what);
+    }
+    changes.skipped.iter().for_each(|(key, why)| println!("  not synced: {key}, {why}"));
+    if changes.list.is_empty() {
+        println!("  ✓ the same on both sides");
+    }
+    Ok(changes.list)
+}
+
+fn cli_account_sync() -> Res<()> {
+    let list: Vec<_> = cli_account()?.into_iter().filter(|c| c.way != "conflict").collect();
+    if list.is_empty() {
+        return Ok(());
+    }
+    print!("MCP connections can start programs and receive your tokens. Sync all {}? [y/N] ", list.len());
+    std::io::stdout().flush().map_err(project::err)?;
+    let mut answer = String::new();
+    stdin().read_line(&mut answer).map_err(project::err)?;
+    if answer.trim() != "y" {
+        return Ok(());
+    }
+    let picks = list.into_iter().map(|c| account::Pick { theirs: c.way == "pull", kind: c.kind, key: c.key, version: c.version });
+    let problems = account::sync(picks.collect())?;
+    if problems.is_empty() { Ok(()) } else { Err(format!("Not synced:\n{}", problems.join("\n"))) }
 }
 
 fn cli_scan(path: &str) -> Res<()> {

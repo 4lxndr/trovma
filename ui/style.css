@@ -91,6 +91,7 @@ input, select, textarea {
 .check { display: flex; align-items: baseline; gap: 9px; margin-bottom: 8px; font-weight: 400; overflow-wrap: anywhere; }
 .check input { width: auto; margin: 0; }
 .checks { max-height: 46vh; overflow: auto; margin-bottom: 14px; padding: 10px 12px 2px; border: 1px solid var(--line); border-radius: 8px; }
+.row input { width: auto; margin: 0; }
 .row select { width: auto; max-width: 260px; margin: 0; }
 textarea { min-height: 300px; resize: vertical; font: 13px/1.55 ui-monospace, monospace; }
 .actions { display: flex; justify-content: flex-end; gap: 8px; }
@@ -153,3 +154,4 @@ dialog .loader { position: absolute; inset: 40px 0 48px; background: color-mix(i
   .loader * { animation: none !important; }
   .loader .spark { display: none; }
 }
+.code { font: 600 28px/1.4 ui-monospace, monospace; letter-spacing: .08em; }

@@ -2,7 +2,8 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::io::Write;
+use std::process::{Command, Output, Stdio};
 use std::{env, fs};
 
 pub type Res<T> = Result<T, String>;
@@ -362,6 +363,28 @@ pub fn command(program: &str) -> Command {
     }
     #[cfg(not(windows))]
     Command::new(program)
+}
+
+/// Uses the system's curl and passes `lines` on stdin, so tokens stay out of the process list.
+pub fn curl(args: &[&str], lines: &[(&str, String)]) -> Res<Output> {
+    let mut input = String::from("proto = \"=http,https\"\n");
+    for (key, v) in lines {
+        if v.contains(['\n', '\r']) {
+            return Err("A value contains a line break".into());
+        }
+        input += &format!("{key} = \"{}\"\n", v.replace('\\', r"\\").replace('"', "\\\""));
+    }
+    let mut child = command("curl")
+        .args(["-q", "-sS", "-m", "15"])
+        .args(args)
+        .args(["-K", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("curl does not start: {e}"))?;
+    child.stdin.take().unwrap().write_all(input.as_bytes()).map_err(err)?;
+    child.wait_with_output().map_err(err)
 }
 
 pub fn plaintext(config: &Value) -> Vec<String> {

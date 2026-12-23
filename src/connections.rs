@@ -189,7 +189,7 @@ pub fn choice(root: &Path) -> Res<Choice> {
     resolve(git(root, &["config", "--local", PROFILE]).ok(), extra(root), &profiles()?)
 }
 
-fn extra(root: &Path) -> Vec<String> {
+pub fn extra(root: &Path) -> Vec<String> {
     git(root, &["config", "--local", EXTRA]).unwrap_or_default().split_whitespace().map(String::from).collect()
 }
 

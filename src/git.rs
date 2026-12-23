@@ -68,6 +68,11 @@ pub fn apply(root: &Path, p: &Profile) -> Res<()> {
 /// A key chosen by hand detaches the project from its profile.
 pub fn set_key(root: &Path, key: &str) -> Res<()> {
     project::set_ssh_key(root, key)?;
+    detach(root)
+}
+
+/// The project keeps key, name and email.
+pub fn detach(root: &Path) -> Res<()> {
     if config(root, "trovma.profile").is_some() {
         git(root, &["config", "--local", "--unset-all", "trovma.profile"])?;
     }
