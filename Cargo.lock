@@ -1346,21 +1346,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "idee"
-version = "0.1.0"
-dependencies = [
- "dirs",
- "keyring",
- "rpassword",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "uuid",
-]
-
-[[package]]
 name = "ident_case"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3391,6 +3376,21 @@ dependencies = [
  "serde",
  "thiserror 2.0.21",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "trovma"
+version = "0.1.0"
+dependencies = [
+ "dirs",
+ "keyring",
+ "rpassword",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "uuid",
 ]
 
 [[package]]

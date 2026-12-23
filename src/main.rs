@@ -10,14 +10,14 @@ use std::process::{Command, exit};
 use std::{env, fs};
 use tauri_plugin_dialog::DialogExt;
 
-const HELP: &str = "idee: Set up Claude projects
+const HELP: &str = "Trovma: Set up Claude projects
 
-  idee                                      Open the window
-  idee clone <url> [dest] --key <ssh-key>   Clone and set up
-  idee add [path]                           Add an existing repo
-  idee status [path]                        What is set up, what is missing?
-  idee secret set <NAME>                    Save a credential for this repo
-  idee claude [arguments]                   Start Claude with the credentials";
+  trovma                                      Open the window
+  trovma clone <url> [dest] --key <ssh-key>   Clone and set up
+  trovma add [path]                           Add an existing repo
+  trovma status [path]                        What is set up, what is missing?
+  trovma secret set <NAME>                    Save a credential for this repo
+  trovma claude [arguments]                   Start Claude with the credentials";
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -132,7 +132,7 @@ fn cli_claude(args: &[&str]) -> Res<()> {
         .map(|c| c.name)
         .collect();
     if !missing.is_empty() {
-        eprintln!("Missing: {}  (idee secret set <NAME>)", missing.join(", "));
+        eprintln!("Missing: {}  (trovma secret set <NAME>)", missing.join(", "));
     }
     let status = Command::new("claude")
         .args(args)
@@ -239,12 +239,12 @@ fn delete_secret(path: PathBuf, name: String) -> Res<()> {
     secrets::delete(&path, &name)
 }
 
-/// Terminal runs `idee claude`, so the script holds no secret.
+/// Terminal runs `trovma claude`, so the script holds no secret.
 // shortcut: macOS only, add the terminal launch for Linux and Windows with their ports
 #[tauri::command(async)]
 fn start_claude(path: PathBuf) -> Res<()> {
     let exe = env::current_exe().map_err(|e| e.to_string())?;
-    let script = env::temp_dir().join(format!("idee-{}.command", uuid::Uuid::new_v4()));
+    let script = env::temp_dir().join(format!("trovma-{}.command", uuid::Uuid::new_v4()));
     let quote = |p: &Path| project::sh_quote(&p.display().to_string());
     let text = format!("#!/bin/sh\nrm -- \"$0\"\ncd {} && exec {} claude\n", quote(&path), quote(&exe));
     fs::write(&script, text).map_err(|e| e.to_string())?;

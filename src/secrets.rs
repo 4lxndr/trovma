@@ -12,7 +12,7 @@ pub struct Credential {
 }
 
 fn service(id: &str) -> String {
-    format!("idee:{id}")
+    format!("trovma:{id}")
 }
 
 fn entry(id: &str, name: &str) -> Res<Entry> {

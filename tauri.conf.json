@@ -1,11 +1,11 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "idee",
-  "identifier": "de.carpose.idee",
+  "productName": "Trovma",
+  "identifier": "de.carpose.trovma",
   "build": { "frontendDist": "./ui" },
   "app": {
     "withGlobalTauri": true,
-    "windows": [{ "title": "idee", "width": 1080, "height": 720, "minWidth": 760, "minHeight": 480 }],
+    "windows": [{ "title": "Trovma", "width": 1080, "height": 720, "minWidth": 760, "minHeight": 480 }],
     "security": { "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost" }
   },
   "bundle": { "icon": ["icons/icon.png"] }

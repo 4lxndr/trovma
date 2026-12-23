@@ -60,7 +60,7 @@ fn ssh_command(key: &str) -> Res<String> {
 pub fn clone(url: &str, dest: &Path, key: &str, interactive: bool) -> Res<PathBuf> {
     let ssh = ssh_command(key)?;
     let mut cmd = Command::new("git");
-    cmd.args(["clone", "-c", &format!("core.sshCommand={ssh}"), "-c", &format!("idee.sshkey={key}")])
+    cmd.args(["clone", "-c", &format!("core.sshCommand={ssh}"), "-c", &format!("trovma.sshkey={key}")])
         .arg("--")
         .arg(url)
         .arg(dest)
@@ -74,7 +74,7 @@ pub fn clone(url: &str, dest: &Path, key: &str, interactive: bool) -> Res<PathBu
         let out = cmd.output().map_err(err)?;
         if !out.status.success() {
             return Err(format!(
-                "{}\n\nDoes the key need a passphrase, or is the host new? Then clone once in the terminal: idee clone",
+                "{}\n\nDoes the key need a passphrase, or is the host new? Then clone once in the terminal: trovma clone",
                 String::from_utf8_lossy(&out.stderr).trim()
             ));
         }
@@ -83,17 +83,17 @@ pub fn clone(url: &str, dest: &Path, key: &str, interactive: bool) -> Res<PathBu
 }
 
 pub fn ssh_key(root: &Path) -> Option<String> {
-    git(root, &["config", "--local", "idee.sshkey"]).ok()
+    git(root, &["config", "--local", "trovma.sshkey"]).ok()
 }
 
 pub fn set_ssh_key(root: &Path, key: &str) -> Res<()> {
     git(root, &["config", "--local", "core.sshCommand", &ssh_command(key)?])?;
-    git(root, &["config", "--local", "idee.sshkey", key]).map(drop)
+    git(root, &["config", "--local", "trovma.sshkey", key]).map(drop)
 }
 
 /// Local git config is never cloned, so a foreign repo cannot claim another project's id.
 pub fn id(root: &Path) -> Option<String> {
-    git(root, &["config", "--local", "idee.id"]).ok()
+    git(root, &["config", "--local", "trovma.id"]).ok()
 }
 
 pub fn ensure_id(root: &Path) -> Res<String> {
@@ -101,7 +101,7 @@ pub fn ensure_id(root: &Path) -> Res<String> {
         return Ok(id);
     }
     let id = uuid::Uuid::new_v4().to_string();
-    git(root, &["config", "--local", "idee.id", &id])?;
+    git(root, &["config", "--local", "trovma.id", &id])?;
     Ok(id)
 }
 
@@ -124,7 +124,7 @@ pub fn ssh_keys() -> Vec<String> {
 // ---------- project list ----------
 
 fn list_file() -> Res<PathBuf> {
-    Ok(dirs::config_dir().ok_or("No config folder")?.join("idee/projects.json"))
+    Ok(dirs::config_dir().ok_or("No config folder")?.join("trovma/projects.json"))
 }
 
 fn read_list(file: &Path) -> Res<Vec<PathBuf>> {
@@ -341,7 +341,7 @@ mod tests {
         }
     }
     fn repo() -> Tmp {
-        let dir = env::temp_dir().join(format!("idee-{}", uuid::Uuid::new_v4()));
+        let dir = env::temp_dir().join(format!("trovma-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         git(&dir, &["init", "-q"]).unwrap();
         Tmp(dir.canonicalize().unwrap())
