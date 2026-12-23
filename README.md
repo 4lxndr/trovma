@@ -15,4 +15,7 @@ One program for both: `trovma` opens the window, `trovma help` shows the command
 
 The AI tools only get the credentials when started through Trovma (`trovma claude`, `codex`, `cursor`).
 
+“Add folder” and `trovma add <folder>` find every repo below a folder.
+Hidden folders, `node_modules`, `vendor`, `target`, `Library`, submodules and worktrees are skipped.
+
 Trovma only runs commands from a repo when you test an MCP server or start an AI tool.

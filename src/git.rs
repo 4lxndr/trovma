@@ -1,7 +1,9 @@
 use crate::project::{self, PROTOCOLS, Res, err, git};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 
 // ---------- profiles ----------
 
@@ -94,6 +96,26 @@ pub fn state(root: &Path) -> Res<State> {
     s.email = git(root, &["config", "user.email"]).unwrap_or_default();
     s.profile = config(root, "trovma.profile");
     Ok(s)
+}
+
+/// States of many projects, a few at a time.
+pub fn states(roots: Vec<PathBuf>) -> Vec<(PathBuf, Res<State>)> {
+    let workers = thread::available_parallelism().map_or(4, |n| n.get());
+    let next = AtomicUsize::new(0);
+    let mut done: Vec<(usize, Res<State>)> = thread::scope(|scope| {
+        let work = || {
+            let mut mine = vec![];
+            loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let Some(root) = roots.get(i) else { return mine };
+                mine.push((i, state(root)));
+            }
+        };
+        let threads: Vec<_> = (0..workers.min(roots.len())).map(|_| scope.spawn(work)).collect();
+        threads.into_iter().flat_map(|t| t.join().unwrap()).collect()
+    });
+    done.sort_by_key(|(i, _)| *i);
+    roots.into_iter().zip(done.into_iter().map(|(_, s)| s)).collect()
 }
 
 fn parse_state(text: &str) -> State {

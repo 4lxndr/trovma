@@ -18,7 +18,7 @@ pub fn run() -> Res<()> {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
-            overview, places, ssh_keys, pick_folder, clone, add, forget, create, load, set_ssh_key, set_profile,
+            overview, places, ssh_keys, pick_folder, clone, find, add, forget, create, load, set_ssh_key, set_profile,
             save_profile, delete_profile, network, commit_ai, save_skill, delete_skill, save_server, delete_server,
             copy_item, save_template, delete_template, save_file, share_rules, set_secret, delete_secret, write_env,
             sync_tool, test_server, start_tool
@@ -53,7 +53,7 @@ struct Overview {
 #[tauri::command(async)]
 fn overview() -> Res<Overview> {
     Ok(Overview {
-        projects: project::projects()?.into_iter().map(|p| (p.clone(), git::state(&p))).collect(),
+        projects: git::states(project::projects()?),
         profiles: git::profiles()?,
         templates: library::templates()?,
     })
@@ -134,6 +134,11 @@ fn clone(url: String, parent: PathBuf, key: String, profile: String) -> Res<Path
     }
     project::register(&root)?;
     Ok(root)
+}
+
+#[tauri::command(async)]
+fn find(path: PathBuf) -> Res<Vec<project::Found>> {
+    project::find(&path)
 }
 
 #[tauri::command(async)]

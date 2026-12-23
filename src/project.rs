@@ -165,6 +165,38 @@ pub fn register(root: &Path) -> Res<()> {
     Ok(())
 }
 
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Found {
+    pub path: PathBuf,
+    /// Lies inside another repository.
+    pub nested: bool,
+    pub known: bool,
+}
+
+/// All repositories at or below `dir`. Worktrees and submodules (`.git` is a file) belong to their main repo.
+pub fn find(dir: &Path) -> Res<Vec<Found>> {
+    fn walk(dir: &Path, nested: bool, known: &[PathBuf], found: &mut Vec<Found>) {
+        let is_repo = dir.join(".git/HEAD").is_file();
+        if is_repo {
+            found.push(Found { path: dir.into(), nested, known: known.iter().any(|p| p == dir) });
+        }
+        // unreadable folders are skipped, symlinks are not followed
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let skip = name.starts_with('.') || ["node_modules", "vendor", "target", "Library"].contains(&&*name);
+            if !skip && entry.file_type().is_ok_and(|t| t.is_dir()) {
+                walk(&entry.path(), nested || is_repo, known, found);
+            }
+        }
+    }
+    let dir = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut found = vec![];
+    walk(&dir, false, &projects()?, &mut found);
+    found.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(found)
+}
+
 /// Only forgets the project, the folder stays.
 pub fn unregister(root: &Path) -> Res<()> {
     let mut list: Vec<PathBuf> = read_json("projects.json")?;
@@ -442,6 +474,27 @@ pub mod tests {
         assert_eq!(String::from_utf8(echoed.stdout).unwrap().lines().nth(1), Some(key));
         assert_eq!(id(&root), None);
         assert!(clone(&url, &out.0.join("x"), "/no/such/key", false).is_err());
+    }
+
+    #[test]
+    fn find_sees_nested_repos_but_no_dependencies_worktrees_or_links() {
+        let top = repo();
+        let dir = top.0.join("all");
+        for path in ["b", "group/a", "group/a/packages/inner", "b/node_modules/dep", ".hidden/x"] {
+            fs::create_dir_all(dir.join(path)).unwrap();
+            git(&dir.join(path), &["init", "-q"]).unwrap();
+        }
+        fs::create_dir_all(dir.join("worktree")).unwrap();
+        fs::write(dir.join("worktree/.git"), "gitdir: ../b/.git").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&dir, dir.join("loop")).unwrap();
+        let found: Vec<_> = find(&dir).unwrap().into_iter().map(|f| (f.path, f.nested)).collect();
+        assert_eq!(found, [
+            (dir.join("b"), false),
+            (dir.join("group/a"), false),
+            (dir.join("group/a/packages/inner"), true),
+        ]);
+        assert!(find(&dir.join("missing")).is_err());
     }
 
     #[test]

@@ -17,7 +17,7 @@ const HELP: &str = "Trovma: set up Git, AI tools and credentials per project
   trovma                                        Open the window
   trovma clone <url> [dest] --key <ssh-key>     Clone and set up
   trovma clone <url> [dest] --profile <name>    Clone with a Git profile
-  trovma add [path]                             Add an existing repo
+  trovma add [path]                             Add a repo, or every repo below a folder
   trovma list                                   Git state of all projects
   trovma status [path]                          What is set up, what is missing?
   trovma scan [path]                            What could this repo run?
@@ -107,8 +107,8 @@ fn cli_clone(args: &[&str]) -> Res<()> {
 }
 
 fn cli_list() -> Res<()> {
-    for root in project::projects()? {
-        match git::state(&root) {
+    for (root, state) in git::states(project::projects()?) {
+        match state {
             Ok(s) => println!("{}\n  {}  changed {}   ↑{} ↓{}  {}", root.display(), s.branch, s.changed, s.ahead, s.behind, s.email),
             Err(e) => println!("{}\n  {e}", root.display()),
         }
@@ -128,9 +128,26 @@ fn cli_scan(path: &str) -> Res<()> {
 }
 
 fn cli_add(path: &str) -> Res<()> {
-    let root = project::root_of(Path::new(path))?;
+    let Ok(root) = project::root_of(Path::new(path)) else { return cli_add_all(path) };
     project::register(&root)?;
     print_status(&root)
+}
+
+fn cli_add_all(path: &str) -> Res<()> {
+    let found = project::find(Path::new(path))?;
+    if found.is_empty() {
+        return Err(format!("No Git repositories below {path}"));
+    }
+    for f in found.iter().filter(|f| !f.known) {
+        if f.nested {
+            println!("- {}  is inside another repo, add it on its own with: trovma add <path>", f.path.display());
+        } else {
+            project::register(&f.path)?;
+            println!("+ {}", f.path.display());
+        }
+    }
+    println!("{} repos found, {} already added", found.len(), found.iter().filter(|f| f.known).count());
+    Ok(())
 }
 
 fn cli_status(path: &str) -> Res<()> {

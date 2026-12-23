@@ -2,6 +2,16 @@ const { invoke } = window.__TAURI__.core;
 const $ = (id) => document.getElementById(id);
 const base = (path) => path.split(/[\\/]/).pop();
 
+// Shortest end of the path that no other project shares.
+function label(path) {
+  const parts = path.split(/[\\/]/);
+  for (let n = 1; n < parts.length; n++) {
+    const end = parts.slice(-n).join("/");
+    if (!overview.projects.some(([p]) => p !== path && `/${p.replaceAll("\\", "/")}`.endsWith(`/${end}`))) return end;
+  }
+  return path;
+}
+
 let page = "home"; // "home", "library", "profiles" or a project path
 let tab = "Overview";
 let overview = { projects: [], profiles: [], templates: [] };
@@ -153,7 +163,34 @@ function createDialog() {
 
 async function addFolder() {
   const path = await invoke("pick_folder");
-  if (path) await go(await invoke("add", { path }));
+  if (!path) return;
+  const found = await invoke("find", { path });
+  // a repo itself, or a folder inside one
+  if (!found.length || found[0].path === path) return go(await invoke("add", { path }));
+  const fresh = found.filter((f) => !f.known);
+  if (!fresh.length) return toast(`All ${found.length} repos below ${base(path)} are already added.`);
+  const boxes = fresh.map((f) => h("input", { type: "checkbox", checked: !f.nested, value: f.path }));
+  const all = h("input", { type: "checkbox" });
+  const update = () => {
+    const n = boxes.filter((b) => b.checked).length;
+    all.checked = n === boxes.length;
+    all.indeterminate = n > 0 && n < boxes.length;
+  };
+  all.onchange = () => boxes.forEach((b) => (b.checked = all.checked));
+  boxes.forEach((b) => (b.onchange = update));
+  update();
+  const known = found.length - fresh.length;
+  openDialog(`${fresh.length} new repos found`, [
+    known ? h("p", { className: "muted" }, `Already added: ${known}`) : null,
+    h("label", { className: "check" }, all, "Select all"),
+    h("div", { className: "checks" }, fresh.map((f, i) => h("label", { className: "check" }, boxes[i],
+      h("span", {}, f.path.startsWith(`${path}/`) ? f.path.slice(path.length + 1) : f.path, f.nested ? state("muted", " · inside another repo") : null)))),
+  ].filter(Boolean), "Add", async () => {
+    const chosen = boxes.filter((b) => b.checked);
+    if (!chosen.length) throw "Please select at least one repo.";
+    for (const b of chosen) await invoke("add", { path: b.value });
+    await go("home");
+  });
 }
 
 async function profileDialog(profile) {
@@ -472,12 +509,16 @@ const TABS = {
 const PAGES = {
   home: ["All projects", () => h("div", {},
     h("header", {}, h("h2", {}, "All projects"), overview.projects.length ? button("Fetch all", async () => {
-      const results = await Promise.allSettled(overview.projects.map(([path]) => invoke("network", { path, op: "fetch" })));
+      const queue = overview.projects.map(([path]) => path);
+      const failed = [];
+      // a few at a time, Git servers reject many SSH connections at once
+      await Promise.all(Array.from({ length: 6 }, async () => {
+        for (let path; (path = queue.shift());) await invoke("network", { path, op: "fetch" }).catch(() => failed.push(label(path)));
+      }));
       await refresh();
-      const failed = overview.projects.filter((_, i) => results[i]?.status === "rejected").map(([path]) => base(path));
       toast(failed.length ? `Not reachable: ${failed.join(", ")}` : "All projects fetched");
     }) : null),
-    h("div", { className: "page" }, rows(overview.projects.map(([path, g]) => row(base(path),
+    h("div", { className: "page" }, rows(overview.projects.map(([path, g]) => row(label(path),
       g.Err ?? `${g.Ok.branch} · ${gitText(g.Ok)}${g.Ok.email ? ` · ${g.Ok.email}` : ""}`,
       g.Ok?.behind ? button("Pull", network(path, "pull", "Up to date")) : null,
       g.Ok?.ahead ? button("Push", network(path, "push", "Pushed")) : null,
@@ -531,7 +572,7 @@ function render() {
     title, "aria-current": String(target === page), onclick: act(() => go(target)),
   }, label);
   $("pages").replaceChildren(...Object.entries(PAGES).map(([key, [label]]) => link(key, label, label)));
-  $("projects").replaceChildren(...overview.projects.map(([path]) => link(path, base(path), path)));
+  $("projects").replaceChildren(...overview.projects.map(([path]) => link(path, label(path), path)));
   const top = $("main").scrollTop;
   $("main").replaceChildren(current ? projectPage() : PAGES[page][1]());
   $("main").scrollTop = top;
