@@ -63,7 +63,11 @@ h2 { margin: 0; font-size: 22px; letter-spacing: -.01em; }
 .ok { color: var(--ok); } .bad { color: var(--bad); } .warn { color: var(--warn); }
 .bar { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 14px; }
 .bar h3 { margin: 0; }
-.rows + .folder { margin-top: 28px; }
+.folder + .folder { border-top: 1px solid var(--line); padding-top: 14px; }
+.toggle { padding: 4px 6px; border-color: transparent; background: none; text-align: left; font-weight: 600; overflow-wrap: anywhere; }
+.toggle::before { content: "›"; display: inline-block; width: 18px; color: var(--copper); transition: transform .15s; }
+.toggle[aria-expanded=true]::before { transform: rotate(90deg) translateX(1px); }
+.toggle .path { font-weight: 400; }
 .group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; justify-content: flex-end; }
 h3 { margin: 26px 0 10px; font-size: 15px; }
 h3:first-child { margin-top: 0; }

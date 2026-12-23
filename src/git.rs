@@ -88,6 +88,8 @@ pub struct State {
     pub ahead: u32,
     pub behind: u32,
     pub email: String,
+    /// The email comes from the global Git config, not from this repo.
+    pub email_global: bool,
     pub profile: Option<String>,
     pub mcp_profile: Option<String>,
 }
@@ -95,6 +97,7 @@ pub struct State {
 pub fn state(root: &Path) -> Res<State> {
     let mut s = parse_state(&git(root, &["status", "--porcelain=v2", "--branch"])?);
     s.email = git(root, &["config", "user.email"]).unwrap_or_default();
+    s.email_global = !s.email.is_empty() && config(root, "user.email").is_none();
     s.profile = config(root, "trovma.profile");
     s.mcp_profile = config(root, connections::PROFILE);
     Ok(s)
@@ -240,7 +243,7 @@ mod tests {
         identity(&r.0);
         assert_eq!(project::ssh_key(&r.0), None);
         let s = state(&r.0).unwrap();
-        assert_eq!((s.email.as_str(), s.profile.as_deref()), ("t@example.invalid", Some("T")));
+        assert_eq!((s.email.as_str(), s.email_global, s.profile.as_deref()), ("t@example.invalid", false, Some("T")));
         set_key(&r.0, key.to_str().unwrap()).unwrap();
         assert_eq!(state(&r.0).unwrap().profile, None);
     }

@@ -204,7 +204,7 @@ async function addFolder() {
   const fresh = found.filter((f) => !f.known);
   if (!fresh.length) return toast(`All ${found.length} repos below ${base(path)} are already added.`);
   const [boxes, list] = pathList(path, fresh.map((f) => [f.path, !f.nested, f.nested ? "inside another repo" : ""]));
-  const [assign, profileFields] = profileChoice();
+  const [assign, profileFields] = profileChoice(path);
   const known = found.length - fresh.length;
   openDialog(`${fresh.length} new repos found`, [
     known ? h("p", { className: "muted" }, `Already added: ${known}`) : null,
@@ -236,11 +236,38 @@ function pathList(folder, items) {
   ]];
 }
 
+// The profile a folder is named after: “Studio” or x@studio.example fits everything below _studio.
+function namedProfile(folder, profiles) {
+  const plain = (s) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+  for (const part of folder.split(/[\\/]/).reverse()) {
+    const words = plain(part).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+    const fits = (name) => { const own = plain(name).replace(/[^\p{L}\p{N}]/gu, ""); return !!own && (words.includes(own) || words.join("") === own); };
+    const found = profiles.find((p) => fits(p.name)) ?? profiles.find((p) => p.email && fits(p.email.split("@")[1].split(".")[0]));
+    if (found) return found.name;
+  }
+}
+
+// By folder name, else what most assigned projects in the folder use.
+function guessProfile(folder, profiles, key) {
+  const used = overview.projects.filter(([p, g]) => p.startsWith(`${folder}/`) && g.Ok?.[key]).map(([, g]) => g.Ok[key]);
+  return namedProfile(folder, profiles)
+    ?? profiles.find((p) => used.filter((name) => name === p.name).length > used.length / 2)?.name;
+}
+const guesses = (folder) => [guessProfile(folder, overview.profiles, "profile"), guessProfile(folder, overview.mcp.profiles, "mcp_profile")];
+
+// Projects below `folder` without a profile, except those in a subfolder named after another profile.
+const unassigned = (folder) => overview.projects.filter(([path, g]) =>
+  path.startsWith(`${folder}/`) && g.Ok && !profileText(g.Ok) && [overview.profiles, overview.mcp.profiles].every((profiles) => {
+    const named = namedProfile(path.slice(0, path.lastIndexOf("/")), profiles);
+    return !named || named === namedProfile(folder, profiles);
+  })).map(([path]) => path);
+
 // Returns a function that assigns the chosen profiles to paths, and the fields for a dialog.
-function profileChoice() {
+function profileChoice(folder) {
   const names = (list) => list.map((p) => [`=${p.name}`, p.name]);
   const gitProfile = select([["", "Do not change"], ...names(overview.profiles)]);
   const mcpProfile = select([["", "Do not change"], ...names(overview.mcp.profiles), ["=", "No profile"]]);
+  [gitProfile, mcpProfile].forEach((el, i) => { const guess = guesses(folder)[i]; if (guess) el.value = `=${guess}`; });
   const value = (el) => (el.value ? el.value.slice(1) : null);
   return [async (paths) => {
     if (gitProfile.value || mcpProfile.value) await invoke("assign", { paths, gitProfile: value(gitProfile), mcpProfile: value(mcpProfile) });
@@ -253,14 +280,17 @@ function profileChoice() {
 
 const profileText = (g) => [g?.profile && `Git: ${g.profile}`, g?.mcp_profile && `MCP: ${g.mcp_profile}`].filter(Boolean).join(" · ");
 
+const emailText = (g) => g?.email && (g.email_global ? `${g.email} (Git default)` : g.email);
+
 function assignDialog(folder) {
   if (!overview.profiles.length && !overview.mcp.profiles.length) throw "Create a Git profile or MCP profile first.";
   const inside = overview.projects.filter(([p]) => p.startsWith(`${folder}/`));
-  const [boxes, list] = pathList(folder, inside.map(([p, g]) => [p, !profileText(g.Ok), profileText(g.Ok) || g.Ok?.email]));
-  const [assign, fields] = profileChoice();
+  const open = unassigned(folder);
+  const [boxes, list] = pathList(folder, inside.map(([p, g]) => [p, open.includes(p), profileText(g.Ok) || emailText(g.Ok)]));
+  const [assign, fields] = profileChoice(folder);
   openDialog(`Profile for everything below ${base(folder)}`, [
     ...fields,
-    h("p", { className: "muted" }, "A Git profile replaces SSH key, name and email. Projects that already have a profile are not preselected."),
+    h("p", { className: "muted" }, "A Git profile replaces SSH key, name and email. Projects that already have a profile, or sit in a folder named after another one, are not preselected."),
     ...list,
   ].filter(Boolean), "Assign", async () => {
     const chosen = checkedNames(boxes);
@@ -632,7 +662,7 @@ function overviewTab() {
         button("Push", network(page, "push", "Pushed"))),
       view(current.ai_changes, (c) => row("AI setup", c.length ? `${c.length} files changed` : "Everything committed",
         c.length ? h("button", { onclick: () => commitDialog(c) }, "Commit") : null)),
-      row("Git profile", g.email ? `Commits as ${g.email}` : "No email set",
+      row("Git profile", g.email ? `Commits as ${emailText(g)}` : "No email set",
         overview.profiles.length ? profile(g) : h("button", { onclick: act(() => profileDialog()) }, "Create profile")),
       row("SSH key", "Only applies to this repo", keySelect))),
     h3("To do"),
@@ -719,11 +749,32 @@ const TABS = {
 // ---------- pages ----------
 
 const projectRows = (projects) => rows(projects.map(([path, g]) => row(label(path),
-  g.Err ?? [g.Ok.branch, gitText(g.Ok), g.Ok.email, profileText(g.Ok)].filter(Boolean).join(" · "),
+  g.Err ?? [g.Ok.branch, gitText(g.Ok), emailText(g.Ok), profileText(g.Ok)].filter(Boolean).join(" · "),
   g.Ok?.behind ? button("Pull", network(path, "pull", "Up to date")) : null,
   g.Ok?.ahead ? button("Push", network(path, "push", "Pushed")) : null,
   button("Open", () => go(path)))),
 "No project yet. Clone a repo, create one or add an existing folder.");
+
+const openFolders = new Set();
+
+function folderGroup([folder, projects]) {
+  const list = projectRows(projects);
+  list.hidden = !openFolders.has(folder);
+  const names = [...new Set(guesses(folder).filter(Boolean))].join(" + ");
+  const open = names ? unassigned(folder).length : 0;
+  return h("section", { className: "folder" },
+    h("div", { className: "bar" },
+      h("h3", {}, h("button", {
+        className: "toggle", "aria-expanded": String(!list.hidden),
+        onclick: (e) => {
+          list.hidden = !list.hidden;
+          openFolders[list.hidden ? "delete" : "add"](folder);
+          e.currentTarget.setAttribute("aria-expanded", String(!list.hidden));
+        },
+      }, `${base(folder)} · ${projects.length} `, h("span", { className: "muted path" }, `(${folder})`))),
+      button(open ? `Assign ${names} to ${open}` : "Assign profile", () => assignDialog(folder))),
+    list);
+}
 
 const PAGES = {
   home: ["All projects", () => h("div", {},
@@ -737,10 +788,7 @@ const PAGES = {
       await refresh();
       toast(failed.length ? `Not reachable: ${failed.join(", ")}` : "All projects fetched");
     }) : null),
-    h("div", { className: "page" }, folders().map(([folder, projects]) => [
-      h("div", { className: "bar folder" }, h("h3", { title: folder }, `${base(folder)} (${projects.length})`),
-        button("Assign profile", () => assignDialog(folder))),
-      projectRows(projects)]),
+    h("div", { className: "page" }, folders().map(folderGroup),
     overview.projects.length ? null : projectRows([])))],
   library: ["Library", () => h("div", {},
     h("header", {}, h("h2", {}, "Library")),
