@@ -367,7 +367,7 @@ pub fn command(program: &str) -> Command {
         // an AppImage points these at its own libraries, which break the system's curl, git and others
         if let Some(dir) = env::var("APPDIR").ok().filter(|d| d.starts_with('/')) {
             for (key, value) in env::vars_os() {
-                let Some(value) = value.to_str().filter(|v| v.contains(&dir)) else { continue };
+                let Some(value) = value.to_str().filter(|v| v.contains(&dir) || v.contains(MOUNT)) else { continue };
                 match without_dir(value, &dir) {
                     Some(rest) => cmd.env(key, rest),
                     None => cmd.env_remove(key),
@@ -378,10 +378,14 @@ pub fn command(program: &str) -> Command {
     }
 }
 
-/// Drops the entries below `dir` from a list such as PATH. None if nothing is left.
+/// Where AppImages are mounted. After an update the new version still inherits the paths of the old one.
+#[cfg(not(windows))]
+const MOUNT: &str = "/.mount_";
+
+/// Drops the entries below `dir` or any AppImage from a list such as PATH. None if nothing is left.
 #[cfg(not(windows))]
 fn without_dir(list: &str, dir: &str) -> Option<String> {
-    let rest: Vec<&str> = list.split(':').filter(|e| !e.is_empty() && !Path::new(e).starts_with(dir)).collect();
+    let rest: Vec<&str> = list.split(':').filter(|e| !e.is_empty() && !Path::new(e).starts_with(dir) && !e.contains(MOUNT)).collect();
     (!rest.is_empty()).then(|| rest.join(":"))
 }
 
@@ -533,7 +537,8 @@ pub mod tests {
         let dir = "/tmp/.mount_TrovmaX";
         assert_eq!(without_dir("/tmp/.mount_TrovmaX/usr/lib/:/tmp/.mount_TrovmaX/lib:", dir), None);
         assert_eq!(without_dir("/tmp/.mount_TrovmaX/usr/bin:/usr/bin:/bin", dir).as_deref(), Some("/usr/bin:/bin"));
-        assert_eq!(without_dir("/tmp/.mount_TrovmaXY/bin", dir).as_deref(), Some("/tmp/.mount_TrovmaXY/bin"));
+        assert_eq!(without_dir("/tmp/.mount_TrovmaX/usr/lib:/tmp/.mount_TrovmaOld/usr/lib:/opt/lib", dir).as_deref(), Some("/opt/lib"));
+        assert_eq!(without_dir("/opt/trovma/bin:/opt/trovma2/bin", "/opt/trovma").as_deref(), Some("/opt/trovma2/bin"));
     }
 
     #[test]
