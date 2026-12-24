@@ -4298,7 +4298,7 @@ dependencies = [
 
 [[package]]
 name = "trovma"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "dirs",
  "keyring",
