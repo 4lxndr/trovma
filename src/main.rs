@@ -2,6 +2,7 @@ mod account;
 mod check;
 mod connections;
 mod git;
+mod groups;
 mod gui;
 mod library;
 mod project;

@@ -174,6 +174,13 @@ pub struct Found {
     pub known: bool,
 }
 
+/// The path as Git writes it.
+pub fn real(dir: &Path) -> Res<PathBuf> {
+    // on Windows canonical paths start with \\\\?\\, which Git does not use
+    let real = if cfg!(windows) { std::path::absolute(dir) } else { dir.canonicalize() };
+    real.map_err(|e| format!("{}: {e}", dir.display()))
+}
+
 /// All repositories at or below `dir`. Worktrees and submodules (`.git` is a file) belong to their main repo.
 pub fn find(dir: &Path) -> Res<Vec<Found>> {
     fn walk(dir: &Path, nested: bool, known: &[PathBuf], found: &mut Vec<Found>) {
@@ -191,9 +198,7 @@ pub fn find(dir: &Path) -> Res<Vec<Found>> {
             }
         }
     }
-    // on Windows canonical paths start with \\\\?\\, which Git does not use
-    let real = if cfg!(windows) { std::path::absolute(dir) } else { dir.canonicalize() };
-    let dir = real.map_err(|e| format!("{}: {e}", dir.display()))?;
+    let dir = real(dir)?;
     let mut found = vec![];
     walk(&dir, false, &projects()?, &mut found);
     found.sort_by(|a, b| a.path.cmp(&b.path));

@@ -111,21 +111,27 @@ pub fn state(root: &Path) -> Res<State> {
 /// States of many projects, a few at a time.
 pub fn states(roots: Vec<PathBuf>) -> Vec<(PathBuf, Res<State>)> {
     let workers = thread::available_parallelism().map_or(4, |n| n.get());
+    let states = parallel(&roots, workers, |root| state(root));
+    roots.into_iter().zip(states).collect()
+}
+
+/// Results in the order of the items.
+pub fn parallel<T: Sync, R: Send>(items: &[T], workers: usize, run: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let next = AtomicUsize::new(0);
-    let mut done: Vec<(usize, Res<State>)> = thread::scope(|scope| {
+    let mut done: Vec<(usize, R)> = thread::scope(|scope| {
         let work = || {
             let mut mine = vec![];
             loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
-                let Some(root) = roots.get(i) else { return mine };
-                mine.push((i, state(root)));
+                let Some(item) = items.get(i) else { return mine };
+                mine.push((i, run(item)));
             }
         };
-        let threads: Vec<_> = (0..workers.min(roots.len())).map(|_| scope.spawn(work)).collect();
+        let threads: Vec<_> = (0..workers.min(items.len())).map(|_| scope.spawn(work)).collect();
         threads.into_iter().flat_map(|t| t.join().unwrap()).collect()
     });
     done.sort_by_key(|(i, _)| *i);
-    roots.into_iter().zip(done.into_iter().map(|(_, s)| s)).collect()
+    done.into_iter().map(|(_, r)| r).collect()
 }
 
 fn parse_state(text: &str) -> State {
@@ -153,6 +159,24 @@ pub fn network(root: &Path, op: &str) -> Res<()> {
         "push" => &["push", "-u", "origin", "HEAD"],
         _ => return Err(format!("Unknown: {op}")),
     };
+    remote(root, args)
+}
+
+/// Checks the new address first, a typo would reach every computer of a group.
+pub fn set_url(root: &Path, url: &str) -> Res<()> {
+    if url.is_empty() || url.starts_with('-') {
+        return Err("Please enter an address".into());
+    }
+    remote(root, &["ls-remote", "--", url, "HEAD"]).map_err(|e| format!("Not changed, the address does not answer: {e}"))?;
+    write_url(root, url)
+}
+
+pub fn write_url(root: &Path, url: &str) -> Res<()> {
+    let op = if config(root, "remote.origin.url").is_some() { "set-url" } else { "add" };
+    git(root, &["remote", op, "origin", url]).map(drop)
+}
+
+fn remote(root: &Path, args: &[&str]) -> Res<()> {
     let ssh = git(root, &["config", "core.sshCommand"]).unwrap_or("ssh".into());
     let out = project::command("git")
         .arg("-C")
@@ -293,5 +317,12 @@ mod tests {
         network(&a.0, "pull").unwrap();
         let s = state(&a.0).unwrap();
         assert!(s.upstream && s.ahead == 0 && s.behind == 0);
+        let url = || git(&a.0, &["remote", "get-url", "origin"]).unwrap();
+        let (old, moved) = (url(), repo());
+        assert!(set_url(&a.0, "file:///does/not/exist").is_err());
+        assert_eq!(url(), old);
+        let new = format!("file://{}", moved.0.display());
+        set_url(&a.0, &new).unwrap();
+        assert_eq!(url(), new);
     }
 }

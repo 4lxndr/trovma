@@ -22,10 +22,10 @@ function label(path) {
 let loaded = "home"; // the page `current` and `places` belong to
 let page = "home"; // a key of PAGES or a project path
 let tab = "Overview";
-let overview = { projects: [], profiles: [], templates: [], mcp: { servers: [], logins: [], credentials: [], profiles: [] } };
+let overview = { groups: [], projects: [], profiles: [], templates: [], mcp: { servers: [], logins: [], credentials: [], profiles: [] } };
 let current = null; // result of `load`
 let places = null;
-let account = null; // { server, login, list, skipped, error }
+let account = null; // { server, login, list, skipped, groups, error }
 let waiting = 0; // changes in the account or here, for the menu
 let connecting = null; // code while the browser is asked
 const tests = {}; // `${path}\n${server}` → { ok, text }
@@ -315,6 +315,7 @@ function folders() {
     const folder = outer.slice(0, outer.lastIndexOf("/"));
     groups.set(folder, [...(groups.get(folder) ?? []), project]);
   }
+  for (const { path } of overview.groups) if (!groups.has(path)) groups.set(path, []);
   return [...groups].sort(([a], [b]) => a.localeCompare(b));
 }
 
@@ -670,7 +671,8 @@ function overviewTab() {
         c.length ? h("button", { onclick: () => commitDialog(c) }, "Commit") : null)),
       row("Git profile", g.email ? `Commits as ${emailText(g)}` : "No email set",
         overview.profiles.length ? profile(g) : h("button", { onclick: act(() => profileDialog()) }, "Create profile")),
-      row("SSH key", "Only applies to this repo", keySelect))),
+      row("SSH key", "Only applies to this repo", keySelect),
+      row("Repository address", current.url?.replace(/:\/\/[^/@]*@/, "://") ?? "None yet", h("button", { onclick: urlDialog }, "Change")))),
     h3("To do"),
     todo.length ? h("div", { className: "rows" }, todo) : h("p", { className: "ok" }, "✓ Everything is set up"),
     h3("Project"),
@@ -754,12 +756,80 @@ const TABS = {
 
 // ---------- pages ----------
 
-const projectRows = (projects) => rows(projects.map(([path, g]) => row(label(path),
+const projectRows = (projects, extra = () => null, more = []) => rows(projects.map(([path, g]) => row(label(path),
   g.Err ?? [g.Ok.branch, gitText(g.Ok), emailText(g.Ok), profileText(g.Ok)].filter(Boolean).join(" · "),
+  extra(path),
   g.Ok?.behind ? button("Pull", network(path, "pull", "Up to date")) : null,
   g.Ok?.ahead ? button("Push", network(path, "push", "Pushed")) : null,
-  button("Open", () => go(path)))),
+  button("Open", () => go(path)))).concat(more),
 "No project yet. Clone a repo, create one or add an existing folder.");
+
+// ---------- groups ----------
+
+// Repos right in the folder, by folder name. Only these can be in its group.
+const children = (folder, projects) => projects.map(([p]) => p).filter((p) => p === `${folder}/${base(p)}`).map(base);
+
+// What the account knows about a group and this computer does not have yet.
+function news(group) {
+  const changes = (account?.list ?? []).filter((c) => c.kind === "repo" && c.way === "pull" && c.theirs && c.key.startsWith(`${group.name}/`))
+    .map((c) => ({ ...c, folder: c.key.slice(group.name.length + 1) }));
+  const there = new Set(children(group.path, overview.projects));
+  const missing = [...group.repos.filter(([, path]) => !path).map(([folder]) => folder),
+    ...changes.filter((c) => !c.mine && !there.has(c.folder)).map((c) => c.folder)];
+  return { missing: [...new Set(missing)].sort(), moved: changes.filter((c) => c.mine) };
+}
+
+// The account is read again, so the list does not offer what was just done.
+async function afterGroup(problems, done) {
+  account = await readAccount();
+  await refresh();
+  toast(problems.length ? problems.join("\n") : done);
+}
+
+const saveGroup = async (path, name, folders, done) => afterGroup(await invoke("save_group", { path, name, folders }), done);
+
+async function getRepos(name, folders, path = null) {
+  const wait = loader(`Getting ${folders.length === 1 ? folders[0] : `${folders.length} repos`} …`);
+  $("main").append(wait);
+  const problems = await invoke("get_repos", { name, path, folders }).finally(() => wait.remove());
+  await afterGroup(problems, folders.length === 1 ? `${folders[0]} is here` : `${folders.length} repos are here`);
+}
+
+function groupDialog(folder, projects, group) {
+  const name = input({ value: group?.name ?? base(folder).replace(/^[_.]+/, ""), readOnly: !!group });
+  const members = new Map(group?.repos);
+  const all = [...new Set([...children(folder, projects), ...members.keys()])].sort();
+  const [boxes, list] = pathList(folder, all.map((f) => [f, !group || members.has(f), group && members.get(f) === null ? "not here" : ""]));
+  openDialog(group ? `Group ${group.name}` : `Group from ${base(folder)}`, [
+    field("Name", name),
+    h("p", { className: "muted" }, "The repos of a group lie side by side in one folder. With an account, your other computers can get what is missing. Repos that leave the group keep their folder."),
+    ...list,
+  ], "Save", async () => {
+    const chosen = checkedNames(boxes);
+    if (!group && !chosen.length) throw "Please select at least one repo.";
+    await saveGroup(folder, name.value, chosen, "Group saved");
+  });
+}
+
+function getGroupDialog(name, folders) {
+  const [path, pathField] = folderField("Folder where the repos lie side by side");
+  const [boxes, list] = pathList("", folders.map((f) => [f, true]));
+  openDialog(`Get ${name}`, [pathField, h("p", { className: "muted" }, "Repos that are in this folder already are only added."), ...list], "Get", async () => {
+    const chosen = checkedNames(boxes);
+    if (!path.value) throw "Please choose a folder.";
+    if (!chosen.length) throw "Please select at least one repo.";
+    openFolders.add(path.value);
+    await getRepos(name, chosen, path.value);
+  });
+}
+
+function urlDialog() {
+  const url = input({ value: current.url ?? "", placeholder: "git@gitlab.com:team/project.git" });
+  openDialog("Repository address", [
+    field("Address of origin", url),
+    h("p", { className: "muted" }, "For a repo that was renamed or moved. If it is in a group, your other computers are offered the new address."),
+  ], "Save", async () => afterGroup(await invoke("set_url", { path: page, url: url.value }), "Address changed"));
+}
 
 // ---------- account ----------
 
@@ -773,12 +843,13 @@ async function readAccount() {
   } catch (e) { return { ...status, error: message(e) }; }
 }
 
-const KIND = { git_profile: "Git profile", mcp_server: "MCP connection", mcp_profile: "MCP profile", assignment: "Project" };
+const KIND = { git_profile: "Git profile", mcp_server: "MCP connection", mcp_profile: "MCP profile", assignment: "Project", repo: "Repo in a group" };
 
 function describe(kind, v) {
   if (v === null) return "Deleted";
   if (kind === "git_profile") return `${v.user} · ${v.email} · ${v.ssh_key || "Default key"}`;
   if (kind === "mcp_server") return JSON.stringify(v); // everything that would run or be contacted
+  if (kind === "repo") return v.url;
   if (kind === "mcp_profile") return `${v.connections.join(", ") || "No connections"}${v.only ? " · only these" : ""}`;
   return [`Git: ${v.git ?? "none"}`, `MCP: ${v.mcp ?? "none"}`, v.extra.length && `Extra: ${v.extra.join(", ")}`].filter(Boolean).join(" · ");
 }
@@ -787,7 +858,7 @@ function accountPage() {
   if (!account.login) {
     return h("div", { className: "page" },
       h("p", {}, "Keep profiles, MCP connections and project assignments in an account, use them on every computer and edit them on the website."),
-      h("p", { className: "muted" }, "Tokens and private SSH keys stay on this computer. Your account learns names, emails, repository addresses and the configuration of your connections."),
+      h("p", { className: "muted" }, "Tokens and private SSH keys stay on this computer. Your account learns names, emails, repository addresses, the folder names in your groups and the configuration of your connections."),
       connecting
         ? h("div", {}, h("p", {}, "Compare this code with the one in your browser and confirm it there:"), h("p", { className: "code" }, connecting),
           h("button", { onclick: () => { connecting = null; render(); } }, "Cancel"))
@@ -848,7 +919,19 @@ async function connectAccount() {
 const openFolders = new Set();
 
 function folderGroup([folder, projects]) {
-  const list = projectRows(projects);
+  const group = overview.groups.find((g) => g.path === folder);
+  const { missing, moved } = group ? news(group) : { missing: [], moved: [] };
+  const members = group?.repos.map(([f]) => f) ?? [];
+  const single = children(folder, projects);
+  const list = projectRows(projects, (path) => {
+    if (!group || path !== `${folder}/${base(path)}`) return null;
+    const change = moved.find((c) => c.folder === base(path));
+    if (change) return [state("warn", `Moved to ${change.theirs.url}`), button("Use new address", async () => afterGroup(await invoke("account_sync", {
+      choices: [{ kind: change.kind, key: change.key, version: change.version, theirs: true }],
+    }), "Address changed"))];
+    return members.includes(base(path)) ? null
+      : button("Add to group", () => saveGroup(folder, group.name, [...members, base(path)], `Added to ${group.name}`));
+  }, missing.map((f) => row(f, "Not on this computer", button("Get", () => getRepos(group.name, [f]), "primary"))));
   list.hidden = !openFolders.has(folder);
   const names = [...new Set(guesses(folder).filter(Boolean))].join(" + ");
   const open = names ? unassigned(folder).length : 0;
@@ -861,10 +944,17 @@ function folderGroup([folder, projects]) {
           openFolders[list.hidden ? "delete" : "add"](folder);
           e.currentTarget.setAttribute("aria-expanded", String(!list.hidden));
         },
-      }, `${base(folder)} · ${projects.length} `, h("span", { className: "muted path" }, `(${folder})`))),
-      button(open ? `Assign ${names} to ${open}` : "Assign profile", () => assignDialog(folder))),
+      }, `${group?.name ?? base(folder)} · ${projects.length} `, h("span", { className: "muted path" }, `(${folder})`))),
+      h("div", { className: "group" },
+        missing.length ? button(`Get ${missing.length} missing`, () => getRepos(group.name, missing), "primary") : null,
+        group || single.length ? button(group ? "Edit group" : "Make group", () => groupDialog(folder, projects, group)) : null,
+        projects.length ? button(open ? `Assign ${names} to ${open}` : "Assign profile", () => assignDialog(folder)) : null)),
     list);
 }
+
+// Groups of the account without a folder here.
+const otherGroups = () => Object.entries(account?.groups ?? {}).map(([name, folders]) => h("section", { className: "folder" },
+  bar(`${name} · ${folders.length} repos in your account, not on this computer`, button("Get", () => getGroupDialog(name, folders), "primary"))));
 
 const PAGES = {
   home: ["All projects", () => h("div", {},
@@ -875,11 +965,12 @@ const PAGES = {
       await Promise.all(Array.from({ length: 6 }, async () => {
         for (let path; (path = queue.shift());) await invoke("network", { path, op: "fetch" }).catch(() => failed.push(label(path)));
       }));
+      account = await readAccount();
       await refresh();
       toast(failed.length ? `Not reachable: ${failed.join(", ")}` : "All projects fetched");
     }) : null),
-    h("div", { className: "page" }, folders().map(folderGroup),
-    overview.projects.length ? null : projectRows([])))],
+    h("div", { className: "page" }, folders().map(folderGroup), otherGroups(),
+    overview.projects.length || overview.groups.length ? null : projectRows([])))],
   library: ["Library", () => h("div", {},
     h("header", {}, h("h2", {}, "Library")),
     h("div", { className: "page" },
@@ -956,7 +1047,7 @@ $("add").onclick = act(addFolder);
 window.addEventListener("focus", () => { if (!$("dialog").open) refresh(true).catch((e) => toast(message(e))); });
 $("main").append(loader("Trovma is checking your projects …"));
 refresh().catch((e) => { render(); toast(message(e)); })
-  .then(readAccount).then((found) => { if (waiting && page !== "account") { account = found; render(); } }).catch(() => {}); // offline
+  .then(readAccount).then((found) => { if (page !== "account") { account = found; if (waiting || Object.keys(found.groups ?? {}).length) render(); } }).catch(() => {}); // offline
 
 // ---------- updates ----------
 

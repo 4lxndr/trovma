@@ -1,5 +1,5 @@
 use crate::project::{self, Res, err};
-use crate::{account, check, connections, git, library, secrets, sync};
+use crate::{account, check, connections, git, groups, library, secrets, sync};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -27,7 +27,7 @@ pub fn run() -> Res<()> {
             copy_item, save_template, delete_template, save_file, share_rules, set_secret, delete_secret, write_env,
             sync_tool, test_server, start_tool, existing_servers, save_mcp_profile, delete_mcp_profile, choose_mcp,
             login_connection, assign, account_status, account_connect, account_poll, account_disconnect, account_changes,
-            account_sync, version, check_update, install_update
+            account_sync, save_group, get_repos, set_url, version, check_update, install_update
         ])
         .run(tauri::generate_context!())
         .map_err(err)
@@ -68,6 +68,7 @@ fn load_shell_path() {
 
 #[derive(Serialize)]
 struct Overview {
+    groups: Vec<Group>,
     projects: Vec<(PathBuf, Res<git::State>)>,
     profiles: Vec<git::Profile>,
     templates: Vec<String>,
@@ -89,6 +90,7 @@ fn overview() -> Res<Overview> {
     let path = connections::root()?;
     let servers = project::servers(&path)?;
     Ok(Overview {
+        groups: groups_here()?,
         projects: git::states(project::projects()?),
         profiles: git::profiles()?,
         templates: library::templates()?,
@@ -100,6 +102,22 @@ fn overview() -> Res<Overview> {
             path,
         },
     })
+}
+
+#[derive(Serialize)]
+struct Group {
+    name: String,
+    path: PathBuf,
+    /// Folder and project path, null if it is not here.
+    repos: Vec<(String, Option<PathBuf>)>,
+}
+
+fn groups_here() -> Res<Vec<Group>> {
+    let projects = project::projects()?;
+    let repos = |g: &groups::Group| {
+        g.repos.keys().map(|f| (f.clone(), projects.iter().find(|p| **p == g.path.join(f)).cloned())).collect()
+    };
+    Ok(groups::groups()?.into_iter().map(|g| Group { repos: repos(&g), name: g.name, path: g.path }).collect())
 }
 
 #[derive(Serialize)]
@@ -130,6 +148,7 @@ fn places() -> Res<Places> {
 struct Project {
     path: PathBuf,
     ssh_key: Option<String>,
+    url: Option<String>,
     git: Res<git::State>,
     ai_changes: Res<Vec<git::Change>>,
     skills: Res<Vec<project::Skill>>,
@@ -145,6 +164,7 @@ struct Project {
 fn load(path: PathBuf) -> Project {
     Project {
         ssh_key: project::ssh_key(&path),
+        url: groups::origin(&path),
         git: git::state(&path),
         ai_changes: git::ai_changes(&path),
         skills: project::skills(&path),
@@ -385,6 +405,36 @@ fn account_changes() -> Res<account::Changes> {
 #[tauri::command(async)]
 fn account_sync(choices: Vec<account::Pick>) -> Res<Vec<String>> {
     account::sync(choices)
+}
+
+/// Returns why the account does not know about it yet; the group itself is saved.
+fn share(group: &str) -> Vec<String> {
+    account::share(group).unwrap_or_else(|e| vec![e])
+}
+
+#[tauri::command(async)]
+fn save_group(path: PathBuf, name: String, folders: Vec<String>) -> Res<Vec<String>> {
+    groups::save(&path, &name, &folders)?;
+    Ok(share(name.trim()))
+}
+
+#[tauri::command(async)]
+fn get_repos(name: String, path: Option<PathBuf>, folders: Vec<String>) -> Res<Vec<String>> {
+    account::get(&name, path.as_deref(), &folders)
+}
+
+#[tauri::command(async)]
+fn set_url(path: PathBuf, url: String) -> Res<Vec<String>> {
+    git::set_url(&path, url.trim())?;
+    for g in groups::groups()? {
+        if let Some(folder) = g.repos.keys().find(|f| g.path.join(f) == path) {
+            if let Some(url) = groups::shareable(url.trim()) {
+                groups::set(&groups::key(&g.name, folder), Some(&url))?;
+            }
+            return Ok(share(&g.name));
+        }
+    }
+    Ok(vec![])
 }
 
 #[tauri::command]

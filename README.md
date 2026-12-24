@@ -20,6 +20,8 @@ The setup lives in the repo, secrets stay in the keychain. The window and the co
 - Find and add every repo below a folder
 - See the state of all projects, fetch, pull and push
 - Assign Git and MCP profiles to a whole folder at once, with a suggestion based on its name
+- Make a folder of repos a group. With an account, your other computers get missing repos with one click
+- Change the address of a repo that moved, on every computer
 
 **AI tools**
 - Manage Claude skills and MCP servers per project
@@ -86,7 +88,7 @@ On macOS the program is at `Trovma.app/Contents/MacOS/trovma`.
 | Rules, permissions, hooks | `CLAUDE.md`, `AGENTS.md`, `.claude/settings.json` | yes |
 | Credentials | your keychain | no |
 | SSH key, name, email, chosen MCP profile | local Git configuration | no |
-| Profiles, connections, library, templates | config folder, on macOS `~/Library/Application Support/trovma/` | no |
+| Profiles, connections, groups, library, templates | config folder, on macOS `~/Library/Application Support/trovma/` | no |
 
 Credentials and MCP profiles apply when you start the AI tool through Trovma. Trovma only runs commands from a repo
 when you test an MCP server or start an AI tool.

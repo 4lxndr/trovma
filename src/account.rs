@@ -2,7 +2,7 @@
 //! Secrets and private keys never leave this computer, and nothing from the account is applied unseen:
 //! an MCP server is a program that would run here.
 use crate::project::{self, Res, check_name, err, git};
-use crate::{connections, git as profiles, secrets};
+use crate::{connections, git as profiles, groups, secrets};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use std::env;
 
 /// Order in which entries are saved, so what an entry refers to is there already. Deleted in reverse.
-const KINDS: [&str; 4] = ["git_profile", "mcp_server", "mcp_profile", "assignment"];
+const KINDS: [&str; 5] = ["git_profile", "mcp_server", "mcp_profile", "assignment", "repo"];
 /// Kind and key.
 type Id = (String, String);
 
@@ -59,6 +59,8 @@ pub struct Changes {
     pub list: Vec<Change>,
     /// Stays on this computer, with the reason.
     pub skipped: Vec<(String, String)>,
+    /// Groups in the account that have no folder here yet, with their repos.
+    pub groups: BTreeMap<String, Vec<String>>,
 }
 
 /// What the user decided for a change they saw.
@@ -193,7 +195,7 @@ pub fn disconnect() -> Res<()> {
 // ---------- this computer ----------
 
 /// `git@host:team/x.git`, `ssh://git@host/team/x` and `https://host/team/x.git` are the same project.
-fn project_key(url: &str) -> Option<String> {
+pub fn project_key(url: &str) -> Option<String> {
     let (rest, web) = match url.split_once("://") {
         Some(("https" | "http" | "ssh" | "git", rest)) => (rest.to_string(), true),
         Some(_) => return None,
@@ -245,6 +247,8 @@ struct Local {
     /// Cannot be compared, so neither side is touched.
     skipped: BTreeMap<Id, String>,
     clones: BTreeMap<String, Vec<PathBuf>>,
+    /// Names of the groups with a folder here.
+    groups: BTreeSet<String>,
 }
 
 fn local() -> Res<Local> {
@@ -284,7 +288,11 @@ fn local() -> Res<Local> {
             entries.insert(id(KINDS[3], key), values[0].clone());
         }
     }
-    Ok(Local { entries, skipped, clones })
+    let groups = groups::groups()?;
+    for (key, url) in groups.iter().flat_map(groups::entries) {
+        entries.insert(id(KINDS[4], &key), json!({"url": url}));
+    }
+    Ok(Local { entries, skipped, clones, groups: groups.into_iter().map(|g| g.name).collect() })
 }
 
 /// null: nothing chosen
@@ -325,18 +333,44 @@ fn compare(mine: &BTreeMap<Id, Value>, items: &[Item], agreed: &BTreeMap<Id, Val
     list
 }
 
+/// One computer may use ssh and another https for the same repo, that is no change.
+fn same_form(mine: &mut BTreeMap<Id, Value>, items: &[Item], agreed: &BTreeMap<Id, Value>) {
+    for (id, value) in mine.iter_mut().filter(|(id, _)| id.0 == KINDS[4]) {
+        let item = items.iter().find(|i| i.kind == id.0 && i.key == id.1).map(|i| &i.value);
+        let same = |other: &&Value| groups::same_repo(value["url"].as_str().unwrap_or_default(), other["url"].as_str().unwrap_or_default());
+        if let Some(other) = item.into_iter().chain(agreed.get(id)).find(same) {
+            *value = other.clone();
+        }
+    }
+}
+
+fn items() -> Res<Vec<Item>> {
+    serde_json::from_value(signed("items", None)?["items"].take()).map_err(err)
+}
+
 fn fetch() -> Res<(State, Local, Vec<Item>, Vec<Change>)> {
-    let items: Vec<Item> = serde_json::from_value(signed("items", None)?["items"].take()).map_err(err)?;
-    let (state, local) = (state()?, local()?);
+    let items = items()?;
+    let (state, mut local) = (state()?, local()?);
     let agreed = state.agreed.iter().cloned().collect();
-    let here = |id: &Id| !local.skipped.contains_key(id) && (id.0 != KINDS[3] || local.clones.contains_key(&id.1));
+    same_form(&mut local.entries, &items, &agreed);
+    let here = |id: &Id| {
+        !local.skipped.contains_key(id)
+            && (id.0 != KINDS[3] || local.clones.contains_key(&id.1))
+            && (id.0 != KINDS[4] || id.1.split_once('/').is_some_and(|(group, _)| local.groups.contains(group)))
+    };
     let list = compare(&local.entries, &items, &agreed, here);
     Ok((state, local, items, list))
 }
 
 pub fn changes() -> Res<Changes> {
-    let (_, local, _, list) = fetch()?;
-    Ok(Changes { list, skipped: local.skipped.into_iter().map(|((_, key), why)| (key, why)).collect() })
+    let (_, local, items, list) = fetch()?;
+    let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for i in items.iter().filter(|i| i.kind == KINDS[4] && !i.value.is_null()) {
+        if let Some((group, folder)) = i.key.split_once('/').filter(|(group, _)| !local.groups.contains(*group)) {
+            groups.entry(group.into()).or_default().push(folder.into());
+        }
+    }
+    Ok(Changes { list, skipped: local.skipped.into_iter().map(|((_, key), why)| (key, why)).collect(), groups })
 }
 
 // ---------- apply ----------
@@ -375,6 +409,8 @@ fn apply(kind: &str, key: &str, v: &Value, clones: &BTreeMap<String, Vec<PathBuf
             connections: names(&v["connections"])?,
             only: v["only"].as_bool().ok_or("“only” is missing")?,
         }),
+        "repo" if gone => groups::set(key, None),
+        "repo" => groups::set(key, Some(&text("url")?)),
         _ => {
             let git_profile = v["git"].as_str().map(profiles::profile).transpose()?;
             let extra = if gone { vec![] } else { names(&v["extra"])? };
@@ -428,6 +464,9 @@ pub fn sync(picks: Vec<Pick>) -> Res<Vec<String>> {
                 for c in push {
                     if saved.iter().any(|s| s["kind"] == c.kind.as_str() && s["key"] == c.key.as_str()) {
                         agree(&c.kind, &c.key, &c.mine);
+                        if let (true, Some(url)) = (c.kind == KINDS[4], c.mine["url"].as_str()) {
+                            groups::set(&c.key, Some(url)).unwrap_or_else(|e| problems.push(format!("{}: {e}", c.key)));
+                        }
                     } else {
                         problems.push(format!("{}: changed in the meantime, please check again", c.key));
                     }
@@ -440,6 +479,90 @@ pub fn sync(picks: Vec<Pick>) -> Res<Vec<String>> {
     state.agreed = agreed.into_iter().collect();
     project::write_json("account.json", &state)?;
     problems.extend(refused);
+    Ok(problems)
+}
+
+// ---------- groups ----------
+
+/// Sends what the user just changed in a group, and the profiles of repos the account does not know yet.
+pub fn share(group: &str) -> Res<Vec<String>> {
+    let mut problems = vec![];
+    if status()?.login.is_some() {
+        let (_, local, _, list) = fetch()?;
+        let ours = |id: &str| id.split_once('/').is_some_and(|(name, _)| name == group);
+        let repos: BTreeSet<String> = local.entries.iter()
+            .filter(|(id, _)| id.0 == KINDS[4] && ours(&id.1))
+            .filter_map(|(_, v)| project_key(v["url"].as_str()?))
+            .collect();
+        let picks: Vec<Pick> = list.into_iter()
+            .filter(|c| c.way == "push")
+            .filter(|c| (c.kind == KINDS[4] && ours(&c.key)) || (c.kind == KINDS[3] && c.theirs.is_null() && repos.contains(&c.key)))
+            .map(|c| Pick { kind: c.kind, key: c.key, version: c.version, theirs: false })
+            .collect();
+        if !picks.is_empty() {
+            problems = sync(picks)?;
+        }
+    }
+    // an empty group has to stay until the account knows that its repos left
+    if problems.is_empty() {
+        groups::drop_empty()?;
+    }
+    Ok(problems)
+}
+
+/// Clones repos of a group side by side and gives them the profiles they have on the other computers.
+/// `path` is the folder of a group that is new here. Returns what did not work.
+pub fn get(group: &str, path: Option<&Path>, folders: &[String]) -> Res<Vec<String>> {
+    let connected = status()?.login.is_some();
+    let items = if connected { items()? } else { vec![] };
+    let item = |kind: &str, key: &str| items.iter().find(|i| i.kind == kind && i.key == key && !i.value.is_null()).map(|i| &i.value);
+    let path = groups::place(group, path)?;
+    let known = groups::groups()?.into_iter().find(|g| g.name == group).map(|g| g.repos).unwrap_or_default();
+
+    let clone = |folder: &String| -> Res<(PathBuf, String)> {
+        groups::check_folder(folder)?;
+        let url = item(KINDS[4], &groups::key(group, folder)).and_then(|v| v["url"].as_str()).or(known.get(folder).map(String::as_str));
+        let url = url.and_then(groups::shareable).ok_or("The group has no address for it")?;
+        let dir = path.join(folder);
+        if dir.join(".git").exists() {
+            let same = groups::origin(&dir).is_some_and(|o| groups::same_repo(&o, &url));
+            return if same { Ok((project::root_of(&dir)?, url)) } else { Err("Another repo is in this folder".into()) };
+        }
+        let assigned = project_key(&url).and_then(|key| item(KINDS[3], &key)?["git"].as_str());
+        let key = match assigned {
+            None => String::new(),
+            Some(name) => profiles::profile(name).map_err(|e| format!("{e} on this computer. Get it under “Account” first."))?.ssh_key,
+        };
+        Ok((project::clone(&url, &dir, &key, false)?, url))
+    };
+    // Git servers reject many SSH connections at once
+    let done = profiles::parallel(folders, 6, clone);
+
+    let mut problems = vec![];
+    let mut agreed: BTreeMap<Id, Value> = state()?.agreed.into_iter().collect();
+    let mut finish = |folder: &str, root: &Path, url: &str| -> Res<()> {
+        project::register(root)?;
+        groups::add(group, &path, folder, url)?;
+        let mut agree = |kind: &str, key: String, v: &Value| drop(agreed.insert((kind.into(), key), v.clone()));
+        let entry = groups::key(group, folder);
+        if let Some(v) = item(KINDS[4], &entry) {
+            agree(KINDS[4], entry, v);
+        }
+        let Some(key) = project_key(url) else { return Ok(()) };
+        if let Some(v) = item(KINDS[3], &key).filter(|_| assignment(root).is_null()) {
+            apply(KINDS[3], &key, v, &BTreeMap::from([(key.clone(), vec![root.to_path_buf()])]))?;
+            agree(KINDS[3], key, v);
+        }
+        Ok(())
+    };
+    for (folder, result) in folders.iter().zip(done) {
+        if let Err(e) = result.and_then(|(root, url)| finish(folder, &root, &url)) {
+            problems.push(format!("{folder}: {e}"));
+        }
+    }
+    if connected {
+        project::write_json("account.json", &State { agreed: agreed.into_iter().collect(), ..state()? })?;
+    }
     Ok(problems)
 }
 
@@ -463,6 +586,20 @@ mod tests {
         assert!(secret_in(&json!({"command": "npx", "args": ["--key", "sk_live_51Habcdefghijk123"]})).is_some());
         assert!(secret_in(&json!({"url": "https://x/?t=${A}&u=abcdefghij0123456789"})).is_some());
         assert_eq!(secret_in(&json!({"command": "npx", "args": ["-y", "@scope/some-long-package-name@1.2.3"], "env": {"API_KEY": "${MY_LONG_VARIABLE_NAME_2}"}})), None);
+    }
+
+    #[test]
+    fn ssh_and_https_are_no_change_but_a_moved_repo_is() {
+        let id = |key: &str| ("repo".to_string(), format!("G/{key}"));
+        let url = |s: &str| json!({ "url": s });
+        let (ssh, https, moved) = (url("git@gitlab.com:t/x.git"), url("https://gitlab.com/t/x"), url("git@gitlab.com:t/y.git"));
+        let item = |key: &str, v: &Value| Item { kind: "repo".into(), key: id(key).1, value: v.clone(), version: 1, updated_by: "B".into() };
+        let mut mine = BTreeMap::from([(id("same"), https.clone()), (id("they-moved"), https.clone()), (id("i-moved"), moved.clone())]);
+        let agreed = BTreeMap::from([(id("same"), ssh.clone()), (id("they-moved"), ssh.clone()), (id("i-moved"), ssh.clone())]);
+        let items = [item("same", &ssh), item("they-moved", &moved), item("i-moved", &ssh)];
+        same_form(&mut mine, &items, &agreed);
+        let got: Vec<_> = compare(&mine, &items, &agreed, |_| true).into_iter().map(|c| (c.key, c.way)).collect();
+        assert_eq!(got, [("G/i-moved".into(), "push"), ("G/they-moved".into(), "pull")]);
     }
 
     #[test]
