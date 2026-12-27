@@ -71,6 +71,8 @@ pub struct Pick {
     pub version: u64,
     /// true: the account's entry wins
     pub theirs: bool,
+    /// For a Git profile that is new here. Empty means Git's default.
+    pub ssh_key: Option<String>,
 }
 
 // ---------- server ----------
@@ -238,10 +240,6 @@ fn secret_in(config: &Value) -> Option<String> {
     found
 }
 
-fn ssh_home() -> Res<PathBuf> {
-    Ok(dirs::home_dir().ok_or("No home folder")?.join(".ssh"))
-}
-
 struct Local {
     entries: BTreeMap<Id, Value>,
     /// Cannot be compared, so neither side is touched.
@@ -255,15 +253,9 @@ fn local() -> Res<Local> {
     let mut entries = BTreeMap::new();
     let mut skipped = BTreeMap::new();
     let id = |kind: &str, key: &str| (kind.to_string(), key.to_string());
-    let ssh = ssh_home()?;
     for p in profiles::profiles()? {
-        let key = Path::new(&p.ssh_key);
-        let file = key.file_name().and_then(|f| f.to_str()).filter(|_| key.parent() == Some(&ssh));
-        match file {
-            _ if p.ssh_key.is_empty() => drop(entries.insert(id(KINDS[0], &p.name), json!({"user": p.user, "email": p.email, "ssh_key": ""}))),
-            Some(f) => drop(entries.insert(id(KINDS[0], &p.name), json!({"user": p.user, "email": p.email, "ssh_key": format!("~/.ssh/{f}")}))),
-            None => drop(skipped.insert(id(KINDS[0], &p.name), "The SSH key is not in ~/.ssh".into())),
-        }
+        let key = Path::new(&p.ssh_key).file_name().map_or(String::new(), |f| format!("~/.ssh/{}", f.to_string_lossy()));
+        entries.insert(id(KINDS[0], &p.name), json!({"user": p.user, "email": p.email, "ssh_key": key}));
     }
     for s in project::servers(&connections::root()?)? {
         match secret_in(&s.config) {
@@ -344,6 +336,21 @@ fn same_form(mine: &mut BTreeMap<Id, Value>, items: &[Item], agreed: &BTreeMap<I
     }
 }
 
+/// Every computer has its own key for a profile. The account only keeps a file name as a suggestion, another one is no change.
+fn same_key(mine: &mut BTreeMap<Id, Value>, items: &[Item], agreed: &mut BTreeMap<Id, Value>) {
+    for (id, value) in mine.iter_mut().filter(|(id, _)| id.0 == KINDS[0]) {
+        if let Some(before) = agreed.get(id) {
+            value["ssh_key"] = before["ssh_key"].clone();
+        }
+    }
+    for i in items.iter().filter(|i| i.kind == KINDS[0] && !i.value.is_null()) {
+        let id = (i.kind.clone(), i.key.clone());
+        for value in [mine.get_mut(&id), agreed.get_mut(&id)].into_iter().flatten() {
+            value["ssh_key"] = i.value["ssh_key"].clone();
+        }
+    }
+}
+
 fn items() -> Res<Vec<Item>> {
     serde_json::from_value(signed("items", None)?["items"].take()).map_err(err)
 }
@@ -351,8 +358,9 @@ fn items() -> Res<Vec<Item>> {
 fn fetch() -> Res<(State, Local, Vec<Item>, Vec<Change>)> {
     let items = items()?;
     let (state, mut local) = (state()?, local()?);
-    let agreed = state.agreed.iter().cloned().collect();
+    let mut agreed = state.agreed.iter().cloned().collect();
     same_form(&mut local.entries, &items, &agreed);
+    same_key(&mut local.entries, &items, &mut agreed);
     let here = |id: &Id| {
         !local.skipped.contains_key(id)
             && (id.0 != KINDS[3] || local.clones.contains_key(&id.1))
@@ -381,24 +389,15 @@ fn names(value: &Value) -> Res<Vec<String>> {
     Ok(list)
 }
 
-/// Checks what the server sent like foreign input.
-fn apply(kind: &str, key: &str, v: &Value, clones: &BTreeMap<String, Vec<PathBuf>>) -> Res<()> {
+/// Checks what the server sent like foreign input. `ssh_key` is for a Git profile that is new here.
+fn apply(kind: &str, key: &str, v: &Value, ssh_key: Option<&str>, clones: &BTreeMap<String, Vec<PathBuf>>) -> Res<()> {
     let text = |field: &str| v[field].as_str().map(String::from).ok_or_else(|| format!("“{field}” is missing"));
     let gone = v.is_null();
     match kind {
         "git_profile" if gone => profiles::delete_profile(key),
         "git_profile" => {
-            let ssh_key = match text("ssh_key")?.as_str() {
-                "" => String::new(),
-                path => {
-                    let file = path.strip_prefix("~/.ssh/").filter(|f| !f.contains(['/', '\\']) && !f.starts_with('.'));
-                    let path = ssh_home()?.join(file.ok_or("The SSH key must be in ~/.ssh")?);
-                    if !path.is_file() {
-                        return Err(format!("This computer has no key {}", path.display()));
-                    }
-                    path.display().to_string()
-                }
-            };
+            let here = profiles::profiles()?.into_iter().find(|p| p.name == key).map(|p| p.ssh_key);
+            let ssh_key = here.or(ssh_key.map(String::from)).ok_or("Please choose an SSH key for this computer")?;
             profiles::save_profile(profiles::Profile { name: key.into(), user: text("user")?, email: text("email")?, ssh_key })
         }
         "mcp_server" if gone => connections::delete(&connections::root()?, key),
@@ -450,7 +449,8 @@ pub fn sync(picks: Vec<Pick>) -> Res<Vec<String>> {
     }
     let (gone, new): (Vec<&Change>, Vec<&Change>) = pull.into_iter().partition(|c| c.theirs.is_null());
     for c in new.into_iter().chain(gone.into_iter().rev()) {
-        match apply(&c.kind, &c.key, &c.theirs, &local.clones) {
+        let ssh_key = picks.iter().find(|p| p.kind == c.kind && p.key == c.key).and_then(|p| p.ssh_key.as_deref());
+        match apply(&c.kind, &c.key, &c.theirs, ssh_key, &local.clones) {
             Ok(()) => agree(&c.kind, &c.key, &c.theirs),
             Err(e) => problems.push(format!("{}: {e}", c.key)),
         }
@@ -497,7 +497,7 @@ pub fn share(group: &str) -> Res<Vec<String>> {
         let picks: Vec<Pick> = list.into_iter()
             .filter(|c| c.way == "push")
             .filter(|c| (c.kind == KINDS[4] && ours(&c.key)) || (c.kind == KINDS[3] && c.theirs.is_null() && repos.contains(&c.key)))
-            .map(|c| Pick { kind: c.kind, key: c.key, version: c.version, theirs: false })
+            .map(|c| Pick { kind: c.kind, key: c.key, version: c.version, theirs: false, ssh_key: None })
             .collect();
         if !picks.is_empty() {
             problems = sync(picks)?;
@@ -550,7 +550,7 @@ pub fn get(group: &str, path: Option<&Path>, folders: &[String]) -> Res<Vec<Stri
         }
         let Some(key) = project_key(url) else { return Ok(()) };
         if let Some(v) = item(KINDS[3], &key).filter(|_| assignment(root).is_null()) {
-            apply(KINDS[3], &key, v, &BTreeMap::from([(key.clone(), vec![root.to_path_buf()])]))?;
+            apply(KINDS[3], &key, v, None, &BTreeMap::from([(key.clone(), vec![root.to_path_buf()])]))?;
             agree(KINDS[3], key, v);
         }
         Ok(())
@@ -600,6 +600,29 @@ mod tests {
         same_form(&mut mine, &items, &agreed);
         let got: Vec<_> = compare(&mine, &items, &agreed, |_| true).into_iter().map(|c| (c.key, c.way)).collect();
         assert_eq!(got, [("G/i-moved".into(), "push"), ("G/they-moved".into(), "pull")]);
+    }
+
+    #[test]
+    fn another_key_is_no_change_but_another_email_is() {
+        let id = |key: &str| ("git_profile".to_string(), key.to_string());
+        let profile = |email: &str, key: &str| json!({"user": "S", "email": email, "ssh_key": key});
+        let item = |key: &str, value: Value| Item { kind: "git_profile".into(), key: key.into(), value, version: 1, updated_by: "B".into() };
+        let names = ["same", "i-changed", "they-changed", "they-deleted"];
+        let mut agreed: BTreeMap<Id, Value> = names.iter().chain(&["i-deleted"]).map(|n| (id(n), profile("a@x", "old"))).collect();
+        let mut mine: BTreeMap<Id, Value> = names.iter().map(|n| (id(n), profile("a@x", "mine"))).collect();
+        mine.insert(id("i-changed"), profile("b@x", "mine"));
+        mine.insert(id("new-here"), profile("a@x", "mine"));
+        let items = [
+            item("same", profile("a@x", "theirs")), item("i-changed", profile("a@x", "theirs")), item("they-changed", profile("b@x", "theirs")),
+            item("they-deleted", Value::Null), item("i-deleted", profile("a@x", "theirs")),
+        ];
+        same_key(&mut mine, &items, &mut agreed);
+        let list = compare(&mine, &items, &agreed, |_| true);
+        let got: Vec<_> = list.iter().map(|c| (c.key.as_str(), c.way, c.mine["ssh_key"].as_str())).collect();
+        assert_eq!(got, [
+            ("i-changed", "push", Some("theirs")), ("i-deleted", "push", None), ("new-here", "push", Some("mine")),
+            ("they-changed", "pull", Some("theirs")), ("they-deleted", "pull", Some("old")),
+        ]);
     }
 
     #[test]

@@ -173,20 +173,41 @@ fn cli_account() -> Res<Vec<account::Change>> {
     Ok(changes.list)
 }
 
+fn ask(question: &str) -> Res<String> {
+    print!("{question}");
+    std::io::stdout().flush().map_err(project::err)?;
+    let mut answer = String::new();
+    stdin().read_line(&mut answer).map_err(project::err)?;
+    Ok(answer.trim().into())
+}
+
+/// Key of this computer for a profile from the account. An empty answer takes the key with the suggested name.
+fn ask_key(profile: &str, suggested: &str) -> Res<Option<String>> {
+    let keys = [vec![String::new()], project::ssh_keys()].concat();
+    let file = |key: &str| Path::new(key).file_name().map(|f| f.to_owned());
+    let same = keys.iter().position(|k| file(k) == file(suggested));
+    println!("SSH key on this computer for {profile}:");
+    keys.iter().enumerate().for_each(|(n, k)| println!("  {n}  {}", if k.is_empty() { "Git default" } else { k }));
+    let answer = ask(&same.map_or("Number: ".into(), |n| format!("Number [{n}]: ")))?;
+    let choice = if answer.is_empty() { same } else { answer.parse().ok() };
+    Ok(choice.and_then(|n: usize| keys.get(n).cloned()))
+}
+
 fn cli_account_sync() -> Res<()> {
     let list: Vec<_> = cli_account()?.into_iter().filter(|c| c.way != "conflict").collect();
     if list.is_empty() {
         return Ok(());
     }
-    print!("MCP connections can start programs and receive your tokens. Sync all {}? [y/N] ", list.len());
-    std::io::stdout().flush().map_err(project::err)?;
-    let mut answer = String::new();
-    stdin().read_line(&mut answer).map_err(project::err)?;
-    if answer.trim() != "y" {
+    if ask(&format!("MCP connections can start programs and receive your tokens. Sync all {}? [y/N] ", list.len()))? != "y" {
         return Ok(());
     }
-    let picks = list.into_iter().map(|c| account::Pick { theirs: c.way == "pull", kind: c.kind, key: c.key, version: c.version });
-    let problems = account::sync(picks.collect())?;
+    let mut picks = vec![];
+    for c in list {
+        let new = c.kind == "git_profile" && c.way == "pull" && c.mine.is_null();
+        let ssh_key = if new { ask_key(&c.key, c.theirs["ssh_key"].as_str().unwrap_or_default())? } else { None };
+        picks.push(account::Pick { theirs: c.way == "pull", kind: c.kind, key: c.key, version: c.version, ssh_key });
+    }
+    let problems = account::sync(picks)?;
     if problems.is_empty() { Ok(()) } else { Err(format!("Not synced:\n{}", problems.join("\n"))) }
 }
 

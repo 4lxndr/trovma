@@ -326,7 +326,7 @@ async function profileDialog(profile) {
   const email = input({ value: profile?.email ?? "", type: "email" });
   const key = select([["", "Git default"], ...keys.map((k) => [k, base(k)])], profile?.ssh_key ?? "");
   openDialog(profile ? `Profile ${profile.name}` : "New Git profile", [
-    field("Profile name", name), field("Name in commits", user), field("Email in commits", email), field("SSH key", key),
+    field("Profile name", name), field("Name in commits", user), field("Email in commits", email), field("SSH key on this computer", key),
     profile ? h("p", { className: "muted" }, "Projects with this profile are updated right away.") : null,
   ].filter(Boolean), "Save", async () => {
     await invoke("save_profile", { profile: { name: name.value, user: user.value, email: email.value, ssh_key: key.value } });
@@ -837,9 +837,9 @@ async function readAccount() {
   const status = await invoke("account_status");
   if (!status.login) { waiting = 0; return status; }
   try {
-    const changes = await invoke("account_changes");
+    const [changes, keys] = await Promise.all([invoke("account_changes"), invoke("ssh_keys")]);
     waiting = changes.list.length;
-    return { ...status, ...changes };
+    return { ...status, ...changes, keys };
   } catch (e) { return { ...status, error: message(e) }; }
 }
 
@@ -847,11 +847,21 @@ const KIND = { git_profile: "Git profile", mcp_server: "MCP connection", mcp_pro
 
 function describe(kind, v) {
   if (v === null) return "Deleted";
-  if (kind === "git_profile") return `${v.user} · ${v.email} · ${v.ssh_key || "Default key"}`;
+  if (kind === "git_profile") return `${v.user} · ${v.email}`;
   if (kind === "mcp_server") return JSON.stringify(v); // everything that would run or be contacted
   if (kind === "repo") return v.url;
   if (kind === "mcp_profile") return `${v.connections.join(", ") || "No connections"}${v.only ? " · only these" : ""}`;
   return [`Git: ${v.git ?? "none"}`, `MCP: ${v.mcp ?? "none"}`, v.extra.length && `Extra: ${v.extra.join(", ")}`].filter(Boolean).join(" · ");
+}
+
+const NO_KEY = "?";
+
+// Every computer has its own key for a profile. The account only knows a file name, which is preselected if it exists here.
+function keyChoice(c) {
+  if (c.kind !== "git_profile" || c.mine !== null || c.theirs === null) return null;
+  const same = ["", ...account.keys].find((k) => base(k) === base(c.theirs.ssh_key));
+  return select([...(same == null ? [[NO_KEY, "Choose SSH key"]] : []), ["", "Git default"], ...account.keys.map((k) => [k, base(k)])],
+    same ?? NO_KEY, { ariaLabel: `SSH key on this computer for ${c.key}` });
 }
 
 function accountPage() {
@@ -868,11 +878,11 @@ function accountPage() {
   const group = (way, title, hint, control) => {
     const list = (account.list ?? []).filter((c) => c.way === way);
     return list.length ? [h3(`${title} (${list.length})`), hint ? h("p", { className: "muted" }, hint) : null, h("div", { className: "rows" }, list.map((c) => {
-      const el = control(c);
-      picks.push([c, el]);
+      const el = control(c), key = keyChoice(c);
+      picks.push([c, el, key]);
       return h("div", { className: "row" }, h("div", {}, h("div", {}, c.key), h("div", { className: "muted" }, KIND[c.kind], way === "pull" ? ` · changed by ${c.by}` : null),
         way === "conflict" ? [h("div", { className: "mono" }, `Here: ${describe(c.kind, c.mine)}`), h("div", { className: "mono" }, `Account (${c.by}): ${describe(c.kind, c.theirs)}`)]
-          : h("div", { className: "mono" }, describe(c.kind, way === "pull" ? c.theirs : c.mine))), el);
+          : h("div", { className: "mono" }, describe(c.kind, way === "pull" ? c.theirs : c.mine))), key, el);
     }))] : null;
   };
   const tick = (checked) => (c) => h("input", { type: "checkbox", checked: checked(c), ariaLabel: `Sync ${c.key}` });
@@ -884,7 +894,9 @@ function accountPage() {
   ];
   const sync = async () => {
     const choices = picks.filter(([, el]) => (el.type === "checkbox" ? el.checked : el.value))
-      .map(([c, el]) => ({ kind: c.kind, key: c.key, version: c.version, theirs: el.type === "checkbox" ? c.way === "pull" : el.value === "theirs" }));
+      .map(([c, el, key]) => ({ kind: c.kind, key: c.key, version: c.version, theirs: el.type === "checkbox" ? c.way === "pull" : el.value === "theirs", ssh_key: key?.value }));
+    const open = choices.find((c) => c.theirs && c.ssh_key === NO_KEY);
+    if (open) throw `Please choose an SSH key for ${open.key}.`;
     if (!choices.length) throw "Please select at least one entry.";
     const problems = await invoke("account_sync", { choices });
     await refresh();
