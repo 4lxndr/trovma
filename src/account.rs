@@ -148,8 +148,8 @@ fn device() -> String {
     if name.is_empty() { "Computer".into() } else { name }
 }
 
-/// Returns the code to compare with the browser.
-pub fn connect() -> Res<String> {
+/// Returns the code to compare with the browser, and the address in case the browser does not open.
+pub fn connect() -> Res<(String, String)> {
     let (_, link) = request("link", Some(json!({ "device": device() })), None)?;
     let (Some(secret), Some(code)) = (link["secret"].as_str(), link["code"].as_str()) else { return Err("Invalid answer".into()) };
     // it becomes part of a command
@@ -165,8 +165,8 @@ pub fn connect() -> Res<String> {
     } else {
         ("xdg-open", &[&url])
     };
-    project::command(program).args(args).spawn().map_err(|_| format!("Please open {url}"))?;
-    Ok(code.into())
+    let _ = project::command(program).args(args).spawn();
+    Ok((code.into(), url))
 }
 
 pub fn poll() -> Res<bool> {

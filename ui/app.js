@@ -27,7 +27,7 @@ let current = null; // result of `load`
 let places = null;
 let account = null; // { server, login, list, skipped, groups, error }
 let waiting = 0; // changes in the account or here, for the menu
-let connecting = null; // code while the browser is asked
+let connecting = null; // code and address while the browser is asked
 const tests = {}; // `${path}\n${server}` → { ok, text }
 
 // ---------- helpers ----------
@@ -870,7 +870,8 @@ function accountPage() {
       h("p", {}, "Keep profiles, MCP connections and project assignments in an account, use them on every computer and edit them on the website."),
       h("p", { className: "muted" }, "Tokens and private SSH keys stay on this computer. Your account learns names, emails, repository addresses, the folder names in your groups and the configuration of your connections."),
       connecting
-        ? h("div", {}, h("p", {}, "Compare this code with the one in your browser and confirm it there:"), h("p", { className: "code" }, connecting),
+        ? h("div", {}, h("p", {}, "Compare this code with the one in your browser and confirm it there:"), h("p", { className: "code" }, connecting[0]),
+          h("p", { className: "muted" }, "If your browser does not open, go to ", h("span", { className: "path" }, connecting[1])),
           h("button", { onclick: () => { connecting = null; render(); } }, "Cancel"))
         : button("Connect", connectAccount, "primary"));
   }
@@ -913,19 +914,19 @@ function accountPage() {
 }
 
 async function connectAccount() {
-  const code = connecting = await invoke("account_connect");
+  const mine = connecting = await invoke("account_connect");
   render();
   // in the background, so the page stays usable
   (async () => {
-    while (connecting === code) {
+    while (connecting === mine) {
       await new Promise((r) => setTimeout(r, 2000));
-      if (connecting !== code) return;
+      if (connecting !== mine) return;
       if (await window.__TAURI__.core.invoke("account_poll")) {
         connecting = null;
         await go("account");
       }
     }
-  })().catch((e) => { if (connecting === code) { connecting = null; render(); } toast(message(e)); });
+  })().catch((e) => { if (connecting === mine) { connecting = null; render(); } toast(message(e)); });
 }
 
 const openFolders = new Set();

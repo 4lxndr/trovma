@@ -40,12 +40,17 @@ fn leave_console() {
     unsafe extern "system" {
         fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
         fn FreeConsole() -> i32;
+        fn SetStdHandle(which: u32, handle: *mut std::ffi::c_void) -> i32;
     }
     let mut list = [0u32; 2];
     // SAFETY: the buffer has the given length, both calls have no other requirements
     unsafe {
         if GetConsoleProcessList(list.as_mut_ptr(), 2) == 1 {
             FreeConsole();
+            // input, output and error still point to the closed console, and starting a program that inherits them fails
+            for which in [-10i32, -11, -12] {
+                SetStdHandle(which as u32, std::ptr::null_mut());
+            }
         }
     }
 }
@@ -380,9 +385,9 @@ fn account_status() -> Res<account::Status> {
     account::status()
 }
 
-/// Opens the browser and returns the code it shows.
+/// Opens the browser and returns the code it shows, and the address in case it did not open.
 #[tauri::command(async)]
-fn account_connect() -> Res<String> {
+fn account_connect() -> Res<(String, String)> {
     account::connect()
 }
 
@@ -536,6 +541,24 @@ mod tests {
         assert!(e.contains("/does/not/exist") && !e.contains(&r.0.display().to_string()));
         assert_eq!(connections::choice(&r.0).unwrap().active, ["a", "b"]);
         assert_eq!(git::state(&r.0).unwrap().mcp_profile, None);
+    }
+
+    /// `start` gives the inner test a console of its own, like a double click on the app.
+    #[cfg(windows)]
+    #[test]
+    fn programs_start_without_the_console() {
+        let exe = env::current_exe().unwrap();
+        let status = Command::new("cmd").args(["/c", "start", "", "/wait"]).arg(exe)
+            .args(["--exact", "gui::tests::inner_start_without_the_console", "--ignored"]).status().unwrap();
+        assert!(status.success());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "started by programs_start_without_the_console"]
+    fn inner_start_without_the_console() {
+        leave_console();
+        project::command("hostname").spawn().unwrap();
     }
 
     /// The shape `ui/app.js` relies on.

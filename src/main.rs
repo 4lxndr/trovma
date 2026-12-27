@@ -144,7 +144,8 @@ fn cli_mcp() -> Res<()> {
 }
 
 fn cli_connect() -> Res<()> {
-    println!("Confirm this code in your browser: {}", account::connect()?);
+    let (code, url) = account::connect()?;
+    println!("Confirm this code in your browser: {code}\nIf it does not open: {url}");
     while !account::poll()? {
         std::thread::sleep(std::time::Duration::from_secs(2));
     }
