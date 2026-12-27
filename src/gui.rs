@@ -558,7 +558,7 @@ mod tests {
     #[ignore = "started by programs_start_without_the_console"]
     fn inner_start_without_the_console() {
         leave_console();
-        project::command("hostname").spawn().unwrap();
+        project::command("hostname").status().unwrap();
     }
 
     /// The shape `ui/app.js` relies on.
