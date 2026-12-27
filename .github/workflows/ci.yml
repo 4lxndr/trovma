@@ -21,3 +21,6 @@ jobs:
       # the tests use sh and symlinks
       - if: runner.os != 'Windows'
         run: cargo test --locked
+      - if: runner.os == 'Windows'
+        run: cargo test --locked programs_start_without_the_console
+        timeout-minutes: 15
