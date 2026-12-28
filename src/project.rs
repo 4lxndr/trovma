@@ -154,7 +154,7 @@ pub fn write_json(name: &str, value: &impl Serialize) -> Res<()> {
 }
 
 pub fn projects() -> Res<Vec<PathBuf>> {
-    Ok(read_json::<Vec<PathBuf>>("projects.json")?.into_iter().filter(|p| p.is_dir()).collect())
+    Ok(read_json::<Vec<PathBuf>>("projects.json")?.into_iter().filter(|p| p.is_dir()).map(slashes).collect())
 }
 
 pub fn register(root: &Path) -> Res<()> {
@@ -174,11 +174,16 @@ pub struct Found {
     pub known: bool,
 }
 
+/// With `/` like Git writes it, also on Windows. The window compares paths as text.
+pub fn slashes(path: PathBuf) -> PathBuf {
+    if cfg!(windows) { path.to_string_lossy().replace('\\', "/").into() } else { path }
+}
+
 /// The path as Git writes it.
 pub fn real(dir: &Path) -> Res<PathBuf> {
     // on Windows canonical paths start with \\\\?\\, which Git does not use
     let real = if cfg!(windows) { std::path::absolute(dir) } else { dir.canonicalize() };
-    real.map_err(|e| format!("{}: {e}", dir.display()))
+    real.map(slashes).map_err(|e| format!("{}: {e}", dir.display()))
 }
 
 /// All repositories at or below `dir`. Worktrees and submodules (`.git` is a file) belong to their main repo.
@@ -186,7 +191,7 @@ pub fn find(dir: &Path) -> Res<Vec<Found>> {
     fn walk(dir: &Path, nested: bool, known: &[PathBuf], found: &mut Vec<Found>) {
         let is_repo = dir.join(".git/HEAD").is_file();
         if is_repo {
-            found.push(Found { path: dir.into(), nested, known: known.iter().any(|p| p == dir) });
+            found.push(Found { path: slashes(dir.into()), nested, known: known.iter().any(|p| p == dir) });
         }
         // unreadable folders are skipped, symlinks are not followed
         for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -534,6 +539,20 @@ pub mod tests {
         fs::create_dir_all(&dir).unwrap();
         git(&dir, &["init", "-q"]).unwrap();
         Tmp(dir.canonicalize().unwrap())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_paths_look_like_those_of_git() {
+        let top = Tmp(env::temp_dir().join(format!("trovma-{}", uuid::Uuid::new_v4())));
+        let dir = top.0.join("a").join("x");
+        fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q"]).unwrap();
+        let found = find(&top.0).unwrap().remove(0).path;
+        for path in [&real(&dir).unwrap(), &found, &root_of(&dir).unwrap()] {
+            let path = path.to_str().unwrap();
+            assert!(path.ends_with("/a/x") && !path.contains('\\'), "{path}");
+        }
     }
 
     #[cfg(not(windows))]

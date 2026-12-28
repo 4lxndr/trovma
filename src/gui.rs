@@ -190,7 +190,7 @@ fn ssh_keys() -> Vec<String> {
 
 #[tauri::command(async)]
 fn pick_folder(app: tauri::AppHandle) -> Option<PathBuf> {
-    app.dialog().file().blocking_pick_folder()?.into_path().ok()
+    app.dialog().file().blocking_pick_folder()?.into_path().ok().map(project::slashes)
 }
 
 /// `profile` wins over `key`.

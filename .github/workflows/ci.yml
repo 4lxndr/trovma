@@ -22,5 +22,5 @@ jobs:
       - if: runner.os != 'Windows'
         run: cargo test --locked
       - if: runner.os == 'Windows'
-        run: cargo test --locked programs_start_without_the_console
+        run: cargo test --locked -- programs_start_without_the_console windows_paths_look_like_those_of_git
         timeout-minutes: 15

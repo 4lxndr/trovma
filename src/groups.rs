@@ -15,7 +15,9 @@ pub struct Group {
 }
 
 pub fn groups() -> Res<Vec<Group>> {
-    project::read_json("groups.json")
+    let mut list: Vec<Group> = project::read_json("groups.json")?;
+    list.iter_mut().for_each(|g| g.path = project::slashes(std::mem::take(&mut g.path)));
+    Ok(list)
 }
 
 fn write(list: &[Group]) -> Res<()> {
