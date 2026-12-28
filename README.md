@@ -17,6 +17,7 @@ The setup lives in the repo, secrets stay in the keychain. The window and the co
 **Git**
 - Clone repos with a specific SSH key
 - Git profiles made of SSH key, name and email. With an account, every computer has the same profiles and its own key for each
+- Create an SSH key for a profile and copy its public part for GitLab or GitHub
 - Find and add every repo below a folder
 - See the state of all projects, fetch, pull and push
 - Assign Git and MCP profiles to a whole folder at once, with a suggestion based on its name

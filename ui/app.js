@@ -85,7 +85,11 @@ function openDialog(title, fields, label, submit, danger = false) {
       ok.disabled = ok.ariaBusy = true;
       const wait = loader(`${label} …`);
       form.append(wait);
-      try { await submit(); $("dialog").close(); }
+      try {
+        const next = await submit();
+        $("dialog").close();
+        if (typeof next === "function") next();
+      }
       catch (e) { error.textContent = message(e); }
       finally { ok.disabled = ok.ariaBusy = false; wait.remove(); }
     },
@@ -319,18 +323,50 @@ function folders() {
   return [...groups].sort(([a], [b]) => a.localeCompare(b));
 }
 
+const NEW_KEY = "+";
+const keyOptions = (keys) => [["", "Git default"], [NEW_KEY, "Create a new key"], ...keys.map((k) => [k, base(k)])];
+
+// Makes the key if the user chose that. It is selected afterwards, so a second try does not make another one.
+// True if the selected key was made here.
+async function newKey(el, profile, email) {
+  if (el?.value === NEW_KEY) {
+    const name = profile.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "git";
+    const path = el.dataset.created = await invoke("create_ssh_key", { name, comment: email });
+    el.append(h("option", { value: path }, base(path)));
+    el.value = path;
+  }
+  return !!el?.dataset.created && el.value === el.dataset.created;
+}
+
+// keys: [profile, path]
+async function keyDialog(keys) {
+  const texts = await Promise.all(keys.map(([, key]) => invoke("public_key", { key })));
+  openDialog(keys.length === 1 ? `Public key of ${keys[0][0]}` : "Your new public keys", [
+    h("p", { className: "muted" }, "Add it to your account at GitLab, GitHub or another Git server, under “SSH keys”. The private key stays on this computer."),
+    ...keys.map(([profile, path], i) => {
+      const text = h("textarea", { className: "key", readOnly: true, value: texts[i], rows: 3 });
+      return h("div", {}, field(`${profile} · ${base(path)}`, text), h("button", {
+        type: "button",
+        onclick: (e) => { text.select(); e.currentTarget.textContent = document.execCommand("copy") ? "✓ Copied" : "Please copy the selected text"; },
+      }, "Copy"));
+    }),
+  ], "Done", async () => {});
+}
+
 async function profileDialog(profile) {
   const keys = await invoke("ssh_keys");
   const name = input({ value: profile?.name ?? "", readOnly: !!profile, placeholder: "Work" });
   const user = input({ value: profile?.user ?? "" });
   const email = input({ value: profile?.email ?? "", type: "email" });
-  const key = select([["", "Git default"], ...keys.map((k) => [k, base(k)])], profile?.ssh_key ?? "");
+  const key = select(keyOptions(keys), profile?.ssh_key ?? "");
   openDialog(profile ? `Profile ${profile.name}` : "New Git profile", [
     field("Profile name", name), field("Name in commits", user), field("Email in commits", email), field("SSH key on this computer", key),
     profile ? h("p", { className: "muted" }, "Projects with this profile are updated right away.") : null,
   ].filter(Boolean), "Save", async () => {
+    const created = await newKey(key, name.value, email.value);
     await invoke("save_profile", { profile: { name: name.value, user: user.value, email: email.value, ssh_key: key.value } });
     await refresh();
+    if (created) return () => keyDialog([[name.value, key.value]]).catch((e) => toast(message(e)));
   });
 }
 
@@ -860,7 +896,7 @@ const NO_KEY = "?";
 function keyChoice(c) {
   if (c.kind !== "git_profile" || c.mine !== null || c.theirs === null) return null;
   const same = ["", ...account.keys].find((k) => base(k) === base(c.theirs.ssh_key));
-  return select([...(same == null ? [[NO_KEY, "Choose SSH key"]] : []), ["", "Git default"], ...account.keys.map((k) => [k, base(k)])],
+  return select([...(same == null ? [[NO_KEY, "Choose SSH key"]] : []), ...keyOptions(account.keys)],
     same ?? NO_KEY, { ariaLabel: `SSH key on this computer for ${c.key}` });
 }
 
@@ -894,14 +930,18 @@ function accountPage() {
     group("push", "From this computer", null, tick(() => true)),
   ];
   const sync = async () => {
-    const choices = picks.filter(([, el]) => (el.type === "checkbox" ? el.checked : el.value))
-      .map(([c, el, key]) => ({ kind: c.kind, key: c.key, version: c.version, theirs: el.type === "checkbox" ? c.way === "pull" : el.value === "theirs", ssh_key: key?.value }));
-    const open = choices.find((c) => c.theirs && c.ssh_key === NO_KEY);
-    if (open) throw `Please choose an SSH key for ${open.key}.`;
-    if (!choices.length) throw "Please select at least one entry.";
+    const chosen = picks.filter(([, el]) => (el.type === "checkbox" ? el.checked : el.value))
+      .map(([c, el, key]) => ({ c, theirs: el.type === "checkbox" ? c.way === "pull" : el.value === "theirs", key }));
+    const open = chosen.find(({ theirs, key }) => theirs && key?.value === NO_KEY);
+    if (open) throw `Please choose an SSH key for ${open.c.key}.`;
+    if (!chosen.length) throw "Please select at least one entry.";
+    const created = [];
+    for (const { c, theirs, key } of chosen) if (theirs && await newKey(key, c.key, c.theirs.email)) created.push([c.key, key.value]);
+    const choices = chosen.map(({ c, theirs, key }) => ({ kind: c.kind, key: c.key, version: c.version, theirs, ssh_key: key?.value }));
     const problems = await invoke("account_sync", { choices });
     await refresh();
     toast(problems.length ? `Not synced:\n${problems.join("\n")}` : `${choices.length} synced`);
+    if (created.length) await keyDialog(created);
   };
   return h("div", { className: "page" },
     h("div", { className: "bar sticky" }, h("span", { className: "muted" }, `Connected as ${account.login}`), h("div", { className: "group" },
@@ -1014,6 +1054,7 @@ const PAGES = {
     h("div", { className: "page" },
       h("p", { className: "muted" }, "A profile bundles SSH key, name and email, so you commit with the right address everywhere."),
       rows(overview.profiles.map((p) => row(p.name, `${p.user} · ${p.email} · ${p.ssh_key ? base(p.ssh_key) : "Default key"}`,
+        p.ssh_key ? button("Public key", () => keyDialog([[p.name, p.ssh_key]])) : null,
         button("Edit", () => profileDialog(p)),
         h("button", {
           className: "danger",

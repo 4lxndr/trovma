@@ -112,8 +112,39 @@ pub fn ensure_id(root: &Path) -> Res<String> {
     Ok(id)
 }
 
+fn ssh_dir() -> Option<PathBuf> {
+    dirs::home_dir().map(|h| h.join(".ssh"))
+}
+
+/// Makes `~/.ssh/id_ed25519_<name>` and returns its path.
+pub fn create_ssh_key(name: &str, comment: &str) -> Res<String> {
+    create_key_in(&ssh_dir().ok_or("No home folder")?, name, comment)
+}
+
+/// Without a passphrase, because Trovma runs Git without a terminal that could ask for it. Never replaces a key.
+fn create_key_in(dir: &Path, name: &str, comment: &str) -> Res<String> {
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || "_-".contains(c)) || comment.contains(char::is_control) {
+        return Err("The key needs a simple name".into());
+    }
+    let key = dir.join(format!("id_ed25519_{name}"));
+    if [&key, &key.with_extension("pub")].iter().any(|p| p.symlink_metadata().is_ok()) {
+        return Err(format!("{} exists already. Please choose it from the list.", key.display()));
+    }
+    let out = command("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-C", comment, "-f"]).arg(&key).output();
+    let out = out.map_err(|e| format!("ssh-keygen does not start: {e}"))?;
+    if out.status.success() { Ok(key.display().to_string()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().into()) }
+}
+
+/// Only for a key from the list, so the window cannot read other files.
+pub fn public_key(key: &str) -> Res<String> {
+    if !ssh_keys().iter().any(|k| k == key) {
+        return Err(format!("SSH key not found: {key}"));
+    }
+    fs::read_to_string(format!("{key}.pub")).map(|s| s.trim().into()).map_err(err)
+}
+
 pub fn ssh_keys() -> Vec<String> {
-    let Some(dir) = dirs::home_dir().map(|h| h.join(".ssh")) else { return vec![] };
+    let Some(dir) = ssh_dir() else { return vec![] };
     let mut keys: Vec<String> = fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -539,6 +570,21 @@ pub mod tests {
         fs::create_dir_all(&dir).unwrap();
         git(&dir, &["init", "-q"]).unwrap();
         Tmp(dir.canonicalize().unwrap())
+    }
+
+    #[test]
+    fn a_new_ssh_key_replaces_nothing() {
+        let r = Tmp(env::temp_dir().join(format!("trovma-{}", uuid::Uuid::new_v4())));
+        fs::create_dir_all(&r.0).unwrap();
+        let key = create_key_in(&r.0, "work", "a@example.invalid").unwrap();
+        let read = || (fs::read_to_string(&key).unwrap(), fs::read_to_string(format!("{key}.pub")).unwrap());
+        let before = read();
+        assert!(before.1.starts_with("ssh-ed25519 ") && before.1.trim().ends_with(" a@example.invalid"));
+        assert!(create_key_in(&r.0, "work", "b").is_err());
+        assert_eq!(read(), before);
+        for (name, comment) in [("", "a"), ("../x", "a"), ("a b", "a"), ("ok", "a\nb")] {
+            assert!(create_key_in(&r.0, name, comment).is_err(), "{name}");
+        }
     }
 
     #[cfg(windows)]

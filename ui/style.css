@@ -105,6 +105,7 @@ select {
 .row input { width: auto; margin: 0; }
 .row select { width: auto; max-width: 260px; margin: 0; }
 textarea { min-height: 300px; resize: vertical; font: 13px/1.55 ui-monospace, monospace; }
+.key { min-height: 0; overflow-wrap: anywhere; }
 .actions { display: flex; justify-content: flex-end; gap: 8px; }
 .error { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--bad); }
 .error:empty { display: none; }

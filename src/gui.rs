@@ -22,7 +22,7 @@ pub fn run() -> Res<()> {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
-            overview, places, ssh_keys, pick_folder, clone, find, add, forget, create, load, set_ssh_key, set_profile,
+            overview, places, ssh_keys, create_ssh_key, public_key, pick_folder, clone, find, add, forget, create, load, set_ssh_key, set_profile,
             save_profile, delete_profile, network, commit_ai, save_skill, delete_skill, save_server, delete_server,
             copy_item, save_template, delete_template, save_file, share_rules, set_secret, delete_secret, write_env,
             sync_tool, test_server, start_tool, existing_servers, save_mcp_profile, delete_mcp_profile, choose_mcp,
@@ -186,6 +186,16 @@ fn load(path: PathBuf) -> Project {
 #[tauri::command(async)]
 fn ssh_keys() -> Vec<String> {
     project::ssh_keys()
+}
+
+#[tauri::command(async)]
+fn create_ssh_key(name: String, comment: String) -> Res<String> {
+    project::create_ssh_key(&name, &comment)
+}
+
+#[tauri::command(async)]
+fn public_key(key: String) -> Res<String> {
+    project::public_key(&key)
 }
 
 #[tauri::command(async)]
